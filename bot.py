@@ -117,6 +117,11 @@ async def main():
     try:
         await bot.delete_webhook(drop_pending_updates=False)
         me = await bot.get_me()
+        if me.first_name != BOT_TITLE:
+            try:
+                await bot.set_my_name(name=BOT_TITLE)
+            except Exception as e:
+                print(f"[bot] set_my_name skipped: {e}")
         print(f"[bot] @{me.username} is running. Admins: {ADMIN_IDS}")
         await dp.start_polling(bot)
     finally:

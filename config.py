@@ -45,10 +45,10 @@ if not DATABASE_URL:
         "Missing MongoDB connection string. Set DATABASE_URL (or link Railway MongoDB which sets MONGO_URL)."
     )
 
-DB_NAME = _get_env("DB_NAME", default="radhe_bot")
+DB_NAME = _get_env("DB_NAME", default="TG_X_STOREZBOT")
 QC_API_BASE = _get_env("QC_API_BASE", "QC_API_URL").rstrip("/")
 
-BOT_TITLE = _get_env("BOT_TITLE", default="RADHE BHAI BOT")
+BOT_TITLE = _get_env("BOT_TITLE", default="TG_X_STOREZBOT")
 SUPPORT_LINK = _get_env("SUPPORT_LINK", default="https://t.me/RADHEBHAI_OP")
 
 # Logging channels

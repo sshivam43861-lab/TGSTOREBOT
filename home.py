@@ -93,7 +93,7 @@ async def profile(cq: CallbackQuery):
     u = await users.find_one({"_id": cq.from_user.id}) or {}
     uname = f"@{esc(cq.from_user.username)}" if cq.from_user.username else "N/A"
     text = (
-        "<b>◍ Your Profile</b>\n"
+        f"<b>◍ {esc(BOT_TITLE)} · Profile</b>\n"
         f"{SEP}\n"
         f"<blockquote><b>💳 Name:</b> {esc(cq.from_user.full_name or 'User')}</blockquote>\n"
         f"<blockquote><b>🔗 Username:</b> {uname}</blockquote>\n"
