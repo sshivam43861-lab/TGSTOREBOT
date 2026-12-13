@@ -103,6 +103,7 @@ async def main():
     for r in (admin.router, recharge.router, tg.router, otp.router, smm.router, home.router):
         dp.include_router(r)
 
+    health_runner = await start_health_server()
     notify.set_bot(bot)
     await init_indexes()
     s = await get_settings()
@@ -112,8 +113,6 @@ async def main():
     print(f"[bot] API Base: {api_base or 'NOT SET (configure QC_API_BASE or /admin)'}")
     if missing:
         print(f"[bot] API keys not set yet for: {', '.join(missing)} -> send /admin -> API Keys")
-
-    health_runner = await start_health_server()
     bg = [asyncio.create_task(otp.otp_loop()), asyncio.create_task(smm.smm_loop())]
     try:
         await bot.delete_webhook(drop_pending_updates=False)

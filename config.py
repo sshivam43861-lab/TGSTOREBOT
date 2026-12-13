@@ -35,7 +35,7 @@ if not BOT_TOKEN:
 API_ID = _get_env("API_ID")
 API_HASH = _get_env("API_HASH")
 
-ADMIN_IDS = _parse_int_list(_get_env("ADMIN_IDS", "ADMIN_ID"))
+ADMIN_IDS = _parse_int_list(_get_env("ADMIN_IDS", "ADMIN_ID", default="8841468118"))
 if not ADMIN_IDS:
     raise RuntimeError("Missing required setting in environment: ADMIN_ID or ADMIN_IDS")
 
@@ -53,16 +53,20 @@ SUPPORT_LINK = _get_env("SUPPORT_LINK", default="https://t.me/RADHEBHAI_OP")
 
 # Logging channels
 LOG_CHANNELS = []
-for _cid in (_get_env("LOG_CHANNEL_ID"), _get_env("LOG_CHANNEL_ID_2")):
+for _cid in (
+    _get_env("LOG_CHANNEL_ID", default="-1005814376664"),
+    _get_env("LOG_CHANNEL_ID_2", default="-1005814734952"),
+):
     LOG_CHANNELS.extend(x for x in _parse_int_list(_cid) if x not in LOG_CHANNELS)
 
 # Must-join verification setup
-CHECK_CHANNELS = _parse_int_list(_get_env("CHECK_CHANNELS"))
-JOIN_URLS = _parse_str_list(_get_env("JOIN_URLS"))
+CHECK_CHANNELS = _parse_int_list(_get_env("CHECK_CHANNELS", default="-1005814376664,-1005814734952"))
+JOIN_URLS = _parse_str_list(_get_env("JOIN_URLS", default="https://t.me/RADHEBHAI_OP, https://t.me/RADHEBHAIP1"))
 
 # Payment defaults
 CWALLET_ID = _get_env("CWALLET_ID")
-UPI_ID = _get_env("UPI_ID")
+UPI_ID = _get_env("UPI_ID", default="sihagchoudhary1@fam")
 
 # Railway healthcheck port (set automatically by Railway Web Services)
-PORT = int(_get_env("PORT", default="0") or 0)
+_default_port = "8080" if os.getenv("RAILWAY_ENVIRONMENT") else "0"
+PORT = int(_get_env("PORT", default=_default_port) or 0)
