@@ -428,7 +428,7 @@ async def bc_send(msg: Message, state: FSMContext):
     cursor = users.find({}, {"_id": 1})
     async for u in cursor:
         try:
-            await bot.send_message(u["_id"], msg.text, parse_mode=None)
+            await bot.send_message(u["_id"], esc(msg.text), parse_mode="HTML")
             sent += 1
         except Exception:
             failed += 1
