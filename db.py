@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import time
 from datetime import datetime, timezone
@@ -44,11 +45,19 @@ def utcnow():
 
 
 async def init_indexes():
-    await tasks.create_index("order_id", unique=True)
-    await tasks.create_index("status")
-    await smm_orders.create_index([("user_id", 1), ("order_id", 1)])
-    await orders.create_index([("user_id", 1), ("date", -1)])
-    await txns.create_index("status")
+    for attempt in range(1, 6):
+        try:
+            await tasks.create_index("order_id", unique=True)
+            await tasks.create_index("status")
+            await smm_orders.create_index([("user_id", 1), ("order_id", 1)])
+            await orders.create_index([("user_id", 1), ("date", -1)])
+            await txns.create_index("status")
+            return
+        except Exception as e:
+            print(f"[db] MongoDB connection attempt {attempt}/5 failed: {e}")
+            if attempt == 5:
+                raise
+            await asyncio.sleep(3)
 
 
 async def get_settings(force=False):
