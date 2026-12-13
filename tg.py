@@ -4,7 +4,9 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
-from db import service_on, get_balance, tg_stock, charge, refund, orders, utcnow
+from bson import ObjectId
+from db import service_on, get_balance, tg_stock, charge, refund, orders, get_tg_api, utcnow
+import tg_session
 from flows import s2_view, buy_tg, tg_code
 from flags import flag_for, strip_flags
 from notify import log_event
@@ -206,32 +208,50 @@ async def confirm(cq: CallbackQuery):
                     await refund(cq.from_user.id, price)
                     r = {"kind": "fail", "text": "❌ Stock just sold out. You were not charged."}
                 else:
+                    pw = acc.get("password") or ""
+                    has_sess = bool(acc.get("session"))
                     order = {
                         "user_id": cq.from_user.id,
                         "type": "tg",
                         "title": f"Telegram · {row['name']}",
                         "number": acc["number"],
-                        "password": acc.get("details") or "",
+                        "session": acc.get("session") or "",
+                        "password": pw,
+                        "details": acc.get("details") or "",
                         "price": price,
                         "date": utcnow(),
                     }
-                    await orders.insert_one(order)
+                    ins = await orders.insert_one(order)
+                    oid = str(ins.inserted_id)
                     await log_event(
-                        f"✈️ <b>Telegram Account Purchased (Stock)</b>\n"
+                        f"✈️ <b>Telegram Account Purchased</b>\n"
                         f"• <b>User:</b> <code>{cq.from_user.id}</code>\n"
                         f"• <b>Country:</b> {esc(row['name'])}\n"
                         f"• <b>Price:</b> {fmt_curr(price)}"
                     )
                     bal = await get_balance(cq.from_user.id)
-                    details = f"\n🔐 <b>Details / Pass:</b> <code>{esc(acc.get('details'))}</code>" if acc.get("details") else ""
+                    twofa_line = (
+                        f"\n🔐 <b>2-Step Password:</b> <code>{esc(pw)}</code>"
+                        if pw
+                        else ("\n🔓 <b>2-Step Verification:</b> None (Direct Login)" if has_sess else (f"\n🔐 <b>Details:</b> <code>{esc(acc.get('details'))}</code>" if acc.get("details") else ""))
+                    )
+                    btns = []
+                    if has_sess:
+                        btns.append([B("📩 Get OTP", f"tg:otp:{oid}", style="success"), B("📋 Copy Number", copy=acc["number"])])
+                    else:
+                        btns.append([B("📋 Copy Number", copy=acc["number"])])
+                    if pw:
+                        btns.append([B("🔑 Copy 2FA Pass", copy=pw)])
+                    btns.append([B("🏠 Main Menu", "back_main", style="primary")])
+                    hint = "\n\n<i>1. Login with this number in Telegram.\n2. Tap <b>Get OTP</b> below to receive the real login code.</i>" if has_sess else ""
                     return await edit(
                         cq,
                         f"<pre>✅ Purchased Successfully!</pre>\n{LINE}\n"
                         f"<b>🌍 Country:</b> {esc(row['name'])}\n"
-                        f"<b>📞 Number:</b> <code>{esc(acc['number'])}</code>{details}\n"
+                        f"<b>📞 Number:</b> <code>{esc(acc['number'])}</code>{twofa_line}\n"
                         f"<b>🏷️ Price:</b> {fmt_short(price)}\n"
-                        f"<b>💸 Balance:</b> {fmt_curr(bal)}",
-                        KB([B("📋 Copy Number", copy=acc["number"])], [B("🏠 Main Menu", "back_main", style="primary")]),
+                        f"<b>💸 Balance:</b> {fmt_curr(bal)}{hint}",
+                        KB(*btns),
                     )
     else:
         r = await buy_tg(cq.from_user.id, code, float(shown))
@@ -291,3 +311,46 @@ async def get_otp(cq: CallbackQuery):
         parse_mode="HTML",
         reply_markup=KB([B("Copy OTP•", copy=code), B("Copy Pass•", copy=pw)]),
     )
+
+
+@router.callback_query(F.data.startswith("tg:otp:"))
+async def get_local_otp(cq: CallbackQuery):
+    if is_spamming(cq.from_user.id, "tgotp", 3):
+        return await cq.answer("⏳ Checking OTP, wait 3s...", show_alert=True)
+    oid_str = cq.data.split(":", 2)[2]
+    try:
+        oid = ObjectId(oid_str)
+    except Exception:
+        return await cq.answer("❌ Order not found.", show_alert=True)
+    o = await orders.find_one({"_id": oid, "user_id": cq.from_user.id})
+    if not o or not o.get("session"):
+        return await cq.answer("❌ Account session not found.", show_alert=True)
+    aid, ahash = await get_tg_api()
+    await cq.answer("🔎 Fetching latest OTP...")
+    status, code, info = await tg_session.fetch_latest_otp(o["session"], aid, ahash, after_dt=o.get("date"))
+    pw = o.get("password") or ""
+    twofa_txt = f"🔐 <b>2-Step Password:</b> <code>{esc(pw)}</code>" if pw else "🔓 <b>2-Step Verification:</b> None (Direct Login)"
+    if status == "ok":
+        await orders.update_one({"_id": oid}, {"$set": {"code": code}})
+        kb_rows = [[B("📋 Copy OTP", copy=code), B("🔄 Refresh OTP", f"tg:otp:{oid_str}", style="primary")]]
+        if pw:
+            kb_rows.append([B("🔑 Copy 2FA Pass", copy=pw)])
+        kb_rows.append([B("🏠 Main Menu", "back_main", style="primary")])
+        return await cq.message.answer(
+            f"<pre>✅ Telegram Login OTP</pre>\n{LINE}\n"
+            f"📞 <b>Number:</b> <code>{esc(o['number'])}</code>\n"
+            f"💬 <b>OTP Code:</b> <code>{esc(code)}</code>\n"
+            f"{twofa_txt}",
+            parse_mode="HTML",
+            reply_markup=KB(*kb_rows),
+        )
+    if status == "wait":
+        return await cq.message.answer(
+            f"⏳ <b>Waiting for new OTP...</b>\n{LINE}\n"
+            f"📞 <b>Number:</b> <code>{esc(o['number'])}</code>\n"
+            f"{twofa_txt}\n\n"
+            "<i>First request login code on Telegram for this number, wait 3–5 seconds, then tap <b>Get OTP</b> again.</i>",
+            parse_mode="HTML",
+            reply_markup=KB([B("🔄 Get OTP Again", f"tg:otp:{oid_str}", style="success")]),
+        )
+    await cq.message.answer(esc(info), parse_mode="HTML")

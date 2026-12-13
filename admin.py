@@ -7,8 +7,9 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
 import asyncio
 from config import ADMIN_IDS, BOT_TITLE
-from db import get_settings, set_setting, users, tg_stock, get_log_channels, get_force_channels, get_admins, is_admin, get_panels, utcnow
+from db import get_settings, set_setting, users, tg_stock, get_log_channels, get_force_channels, get_admins, is_admin, get_panels, get_tg_api, utcnow
 import panels
+import tg_session
 from notify import get_bot
 from flows import admin_credit, admin_debit
 from qc import qc, get_api_base
@@ -48,6 +49,13 @@ class Adm(StatesGroup):
     panel_url = State()
     panel_key = State()
     panel_profit = State()
+    st_country = State()
+    st_price = State()
+    st_phone = State()
+    st_otp = State()
+    st_2fa = State()
+    tg_api_id = State()
+    tg_api_hash = State()
 
 
 def mask(v, keep=6):
@@ -97,6 +105,7 @@ async def admin_cmd(msg: Message, state: FSMContext):
 
 @router.callback_query(F.data == "adm:home", IS_ADMIN)
 async def home_cb(cq: CallbackQuery, state: FSMContext):
+    await tg_session.cancel_login(cq.from_user.id)
     await state.clear()
     await cq.answer()
     await home(cq)
@@ -747,7 +756,9 @@ async def render_stock(target):
         target,
         f"📥 <b>Manual TG Account Stock ({len(unsold)} total)</b>\n{SEP}\n" + "\n".join(lines),
         KB(
-            [B("➕ Add TG Accounts / IDs", "adm:stadd", style="success")],
+            [B("📲 Add Real Account (OTP Login)", "adm:stlogin", style="success")],
+            [B("📝 Bulk Add (Text Format)", "adm:stadd", style="primary")],
+            [B("🔑 Set TG API_ID / API_HASH", "adm:tgapi", style="primary")],
             [B("🗑 Clear All Unsold Stock", "adm:stclr", style="danger")] if unsold else [],
             [B("⬅️ Back", "adm:home", style="primary")],
         ),
@@ -756,6 +767,7 @@ async def render_stock(target):
 
 @router.callback_query(F.data == "adm:stock", IS_ADMIN)
 async def stock_menu(cq: CallbackQuery, state: FSMContext):
+    await tg_session.cancel_login(cq.from_user.id)
     await state.clear()
     await cq.answer()
     await render_stock(cq)
@@ -940,3 +952,167 @@ async def panel_got_profit(msg: Message, state: FSMContext):
         parse_mode="HTML",
         reply_markup=KB([B("🖥 Panels & Servers", "adm:panels", style="primary")]),
     )
+
+
+# ============================== TG API credentials & Real Account OTP Login ==============================
+@router.callback_query(F.data == "adm:tgapi", IS_ADMIN)
+async def tgapi_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    aid, ahash = await get_tg_api()
+    await state.set_state(Adm.tg_api_id)
+    await edit(
+        cq,
+        f"🔑 <b>Telegram API Credentials</b>\n{SEP}\n"
+        f"• <b>Current API_ID:</b> <code>{esc(aid or 'Not Set')}</code>\n"
+        f"• <b>Current API_HASH:</b> <code>{esc(mask(ahash))}</code>\n\n"
+        "Send your numeric <b>API_ID</b> (from my.telegram.org):",
+        KB([B("❌ Cancel", "adm:stock", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.tg_api_id), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def tgapi_got_id(msg: Message, state: FSMContext):
+    raw = msg.text.strip()
+    if not raw.isdigit():
+        return await msg.answer("❌ API_ID must be numeric.")
+    await state.update_data(new_api_id=raw)
+    await state.set_state(Adm.tg_api_hash)
+    await msg.answer("🔑 Now send your <b>API_HASH</b>:", parse_mode="HTML")
+
+
+@router.message(StateFilter(Adm.tg_api_hash), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def tgapi_got_hash(msg: Message, state: FSMContext):
+    ahash = msg.text.strip()
+    await _del(msg)
+    d = await state.get_data()
+    await state.clear()
+    await set_setting(tg_api_id=d["new_api_id"], tg_api_hash=ahash)
+    await msg.answer(
+        "✅ <b>Telegram API_ID &amp; API_HASH saved!</b>",
+        parse_mode="HTML",
+        reply_markup=KB([B("📥 TG Stock", "adm:stock", style="primary")]),
+    )
+
+
+@router.callback_query(F.data == "adm:stlogin", IS_ADMIN)
+async def stlogin_start(cq: CallbackQuery, state: FSMContext):
+    aid, ahash = await get_tg_api()
+    if not aid or not ahash:
+        await cq.answer("Set API_ID & API_HASH first!", show_alert=True)
+        return await tgapi_prompt(cq, state)
+    await cq.answer()
+    await state.set_state(Adm.st_country)
+    await edit(
+        cq,
+        f"📲 <b>Add Real Telegram Account (1/4)</b>\n{SEP}\n"
+        "Send the <b>Country Name</b> (with flag if you want):\n"
+        "<i>Example: <code>India 🇮🇳</code> or <code>USA 🇺🇸</code></i>",
+        KB([B("❌ Cancel", "adm:stock", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.st_country), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def stlogin_country(msg: Message, state: FSMContext):
+    await state.update_data(st_country=msg.text.strip()[:40])
+    await state.set_state(Adm.st_price)
+    await msg.answer(
+        "💰 <b>Step 2/4:</b> Send the selling price in ₹ (example: <code>45</code>):",
+        parse_mode="HTML",
+        reply_markup=KB([B("❌ Cancel", "adm:stock", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.st_price), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def stlogin_price(msg: Message, state: FSMContext):
+    try:
+        price = round(float(msg.text.strip().replace("₹", "")), 2)
+        assert price > 0
+    except Exception:
+        return await msg.answer("❌ Send a valid price greater than 0.")
+    await state.update_data(st_price=price)
+    await state.set_state(Adm.st_phone)
+    await msg.answer(
+        "📞 <b>Step 3/4:</b> Send the Telegram <b>Phone Number</b> with country code:\n"
+        "<i>Example: <code>+919876543210</code></i>",
+        parse_mode="HTML",
+        reply_markup=KB([B("❌ Cancel", "adm:stock", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.st_phone), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def stlogin_phone(msg: Message, state: FSMContext):
+    aid, ahash = await get_tg_api()
+    phone = tg_session.normalize_phone(msg.text)
+    wait = await msg.answer("⏳ <i>Sending OTP to this number...</i>", parse_mode="HTML")
+    ok, info = await tg_session.start_login(msg.from_user.id, phone, aid, ahash)
+    if not ok:
+        return await edit(wait, info, KB([B("🔄 Try Again", "adm:stlogin", style="primary")], [B("❌ Cancel", "adm:stock", style="danger")]))
+    await state.update_data(st_phone=phone)
+    await state.set_state(Adm.st_otp)
+    await edit(
+        wait,
+        f"{info}\n\n💬 <b>Step 4/4:</b> Enter the <b>OTP code</b> you received on that Telegram account:",
+        KB([B("❌ Cancel", "adm:stock", style="danger")]),
+    )
+
+
+async def _save_real_account(msg, state, session_str, password=""):
+    d = await state.get_data()
+    await state.clear()
+    await tg_stock.insert_one({
+        "country": d["st_country"],
+        "price": d["st_price"],
+        "number": d["st_phone"],
+        "session": session_str,
+        "password": password,
+        "details": f"2FA: {password}" if password else "No 2FA (Direct Login)",
+        "sold": False,
+        "added_by": msg.from_user.id,
+        "created_at": utcnow(),
+    })
+    twofa_note = f"🔐 <b>2FA Saved:</b> <code>{esc(password)}</code>" if password else "🔓 <b>2FA:</b> None (Direct Login)"
+    await msg.answer(
+        f"✅ <b>Real Account Added to Stock!</b>\n{SEP}\n"
+        f"• <b>Country:</b> {esc(d['st_country'])}\n"
+        f"• <b>Number:</b> <code>{esc(d['st_phone'])}</code>\n"
+        f"• <b>Price:</b> {fmt_curr(d['st_price'])}\n"
+        f"• {twofa_note}\n\n"
+        "<i>Buyers can now purchase it and fetch live OTP directly in the bot.</i>",
+        parse_mode="HTML",
+        reply_markup=KB(
+            [B("➕ Add Another Account", "adm:stlogin", style="success")],
+            [B("📥 TG Stock", "adm:stock", style="primary")],
+        ),
+    )
+
+
+@router.message(StateFilter(Adm.st_otp), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def stlogin_otp(msg: Message, state: FSMContext):
+    status, session_str, info = await tg_session.verify_otp(msg.from_user.id, msg.text)
+    if status == "ok":
+        return await _save_real_account(msg, state, session_str, password="")
+    if status == "2fa_needed":
+        await state.set_state(Adm.st_2fa)
+        return await msg.answer(
+            "🔐 <b>2-Step Verification Detected!</b>\n"
+            "Send the <b>2FA Password</b> of this account:",
+            parse_mode="HTML",
+            reply_markup=KB([B("❌ Cancel", "adm:stock", style="danger")]),
+        )
+    if status == "bad_code":
+        return await msg.answer(info, parse_mode="HTML")
+    await state.clear()
+    await msg.answer(info, parse_mode="HTML", reply_markup=KB([B("📥 TG Stock", "adm:stock", style="primary")]))
+
+
+@router.message(StateFilter(Adm.st_2fa), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def stlogin_2fa(msg: Message, state: FSMContext):
+    pw = msg.text.strip()
+    await _del(msg)
+    status, session_str, info = await tg_session.verify_2fa(msg.from_user.id, pw)
+    if status == "ok":
+        return await _save_real_account(msg, state, session_str, password=pw)
+    if status == "bad_2fa":
+        return await msg.answer(info, parse_mode="HTML")
+    await state.clear()
+    await msg.answer(info, parse_mode="HTML", reply_markup=KB([B("📥 TG Stock", "adm:stock", style="primary")]))

@@ -229,9 +229,14 @@ async def history(cq: CallbackQuery):
             f"{icon.get(o.get('type'), '🧾')} <b>{esc(o.get('title', 'Order'))}</b>{extra}\n"
             f"     {fmt_curr(o.get('price', 0))} · {d.strftime('%d %b %H:%M') if d else ''}"
         )
+    kb_rows = []
+    for o in rows:
+        if o.get("type") == "tg" and o.get("session") and o.get("_id"):
+            kb_rows.append([B(f"📩 Get OTP · {o.get('number', '')}", f"tg:otp:{o['_id']}", style="success")])
+    kb_rows.append([B("👤 Profile", "stats", style="primary"), B("🏠 Main Menu", "back_main", style="primary")])
     await edit(
         cq,
         f"📜 <b>Your last {len(rows)} orders</b>\n{SEP}\n" + "\n".join(lines),
-        KB([B("👤 Profile", "stats", style="primary"), B("🏠 Main Menu", "back_main", style="primary")]),
+        KB(*kb_rows),
     )
     await cq.answer()
