@@ -1,26 +1,413 @@
 import asyncio
 import copy
+import json
+import os
+import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
+
 import certifi
+from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
-from config import DATABASE_URL, DB_NAME, UPI_ID, QC_API_BASE
+from pymongo.errors import DuplicateKeyError
+
+from config import DATABASE_URL, DB_NAME, UPI_ID, QC_API_BASE, SQLITE_PATH
 import notify
 
-_client_kwargs = {}
-if DATABASE_URL.startswith("mongodb+srv://") or "tls=true" in DATABASE_URL.lower() or "ssl=true" in DATABASE_URL.lower():
-    _client_kwargs["tlsCAFile"] = certifi.where()
 
-_client = AsyncIOMotorClient(DATABASE_URL, **_client_kwargs)
-db = _client[DB_NAME]
+# ==================== JSON serialization for SQLite ====================
+def _encode_val(v):
+    if isinstance(v, ObjectId):
+        return {"__oid__": str(v)}
+    if isinstance(v, datetime):
+        return {"__dt__": v.isoformat()}
+    if isinstance(v, dict):
+        return {k: _encode_val(val) for k, val in v.items()}
+    if isinstance(v, list):
+        return [_encode_val(x) for x in v]
+    return v
 
-users = db["users"]
-orders = db["orders"]            # history of everything a user bought
-txns = db["transactions"]        # recharge requests
-used_utrs = db["used_utrs"]      # UTR / txn ids that can never be used again
-tasks = db["s3_tasks"]           # running OTP orders (Server 3 + WhatsApp)
-smm_orders = db["smm_orders"]
-settings_col = db["settings"]
+
+def _decode_val(v):
+    if isinstance(v, dict):
+        if set(v.keys()) == {"__oid__"}:
+            return ObjectId(v["__oid__"])
+        if set(v.keys()) == {"__dt__"}:
+            return datetime.fromisoformat(v["__dt__"])
+        return {k: _decode_val(val) for k, val in v.items()}
+    if isinstance(v, list):
+        return [_decode_val(x) for x in v]
+    return v
+
+
+def _dumps(doc):
+    return json.dumps(_encode_val(doc))
+
+
+def _loads(raw):
+    return _decode_val(json.loads(raw))
+
+
+def _id_key(val):
+    if isinstance(val, ObjectId):
+        return f"oid:{val}"
+    if isinstance(val, bool):
+        return f"bool:{val}"
+    if isinstance(val, int):
+        return f"int:{val}"
+    return f"str:{val}"
+
+
+def _get_field(doc, path):
+    cur = doc
+    for part in str(path).split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None, False
+        cur = cur[part]
+    return cur, True
+
+
+def _set_field(doc, path, val):
+    parts = str(path).split(".")
+    cur = doc
+    for part in parts[:-1]:
+        if not isinstance(cur.get(part), dict):
+            cur[part] = {}
+        cur = cur[part]
+    cur[parts[-1]] = copy.deepcopy(val)
+
+
+def _matches(doc, flt):
+    if not flt:
+        return True
+    for k, cond in flt.items():
+        if k == "$or":
+            if not any(_matches(doc, sub) for sub in cond):
+                return False
+            continue
+        if k == "$and":
+            if not all(_matches(doc, sub) for sub in cond):
+                return False
+            continue
+        val, exists = _get_field(doc, k)
+        if isinstance(cond, dict) and any(op.startswith("$") for op in cond):
+            for op, target in cond.items():
+                if op == "$in":
+                    if not exists or val not in target:
+                        return False
+                elif op == "$nin":
+                    if exists and val in target:
+                        return False
+                elif op == "$ne":
+                    if exists and val == target:
+                        return False
+                elif op == "$gte":
+                    if not exists or val is None or val < target:
+                        return False
+                elif op == "$gt":
+                    if not exists or val is None or val <= target:
+                        return False
+                elif op == "$lte":
+                    if not exists or val is None or val > target:
+                        return False
+                elif op == "$lt":
+                    if not exists or val is None or val >= target:
+                        return False
+        else:
+            if not exists or val != cond:
+                return False
+    return True
+
+
+def _eval_expr(doc, expr):
+    if isinstance(expr, str) and expr.startswith("$"):
+        v, _ = _get_field(doc, expr[1:])
+        return v
+    if isinstance(expr, dict):
+        if "$ifNull" in expr:
+            a, fallback = expr["$ifNull"]
+            v = _eval_expr(doc, a)
+            return _eval_expr(doc, fallback) if v is None else v
+        if "$subtract" in expr:
+            a, b = expr["$subtract"]
+            return (_eval_expr(doc, a) or 0) - (_eval_expr(doc, b) or 0)
+        if "$max" in expr:
+            return max(_eval_expr(doc, x) for x in expr["$max"])
+    return expr
+
+
+def _apply_update(doc, upd):
+    out = copy.deepcopy(doc)
+    if isinstance(upd, list):
+        for stage in upd:
+            if isinstance(stage, dict) and "$set" in stage:
+                for k, v in stage["$set"].items():
+                    _set_field(out, k, _eval_expr(out, v))
+        return out
+    if "$set" in upd:
+        for k, v in upd["$set"].items():
+            _set_field(out, k, v)
+    if "$inc" in upd:
+        for k, delta in upd["$inc"].items():
+            cur, _ = _get_field(out, k)
+            _set_field(out, k, (cur or 0) + delta)
+    return out
+
+
+# ==================== SQLite Mongo-Compatible Backend ====================
+class _SqliteCursor:
+    def __init__(self, col, flt, proj=None):
+        self._col = col
+        self._flt = flt or {}
+        self._proj = proj
+        self._sorts = []
+        self._skip = 0
+        self._limit = None
+        self._iter_rows = None
+        self._iter_idx = 0
+
+    def sort(self, key_or_list, direction=1):
+        if isinstance(key_or_list, list):
+            self._sorts.extend(key_or_list)
+        else:
+            self._sorts.append((key_or_list, direction))
+        return self
+
+    def skip(self, n):
+        self._skip = max(0, int(n or 0))
+        return self
+
+    def limit(self, n):
+        self._limit = max(0, int(n)) if n is not None else None
+        return self
+
+    def _run(self):
+        rows = self._col._find_all_sync(self._flt)
+        for field, direction in reversed(self._sorts):
+            rev = direction < 0
+            rows.sort(
+                key=lambda d: (_get_field(d, field)[0] is not None, _get_field(d, field)[0] or 0)
+                if not isinstance(_get_field(d, field)[0], datetime)
+                else (True, _get_field(d, field)[0]),
+                reverse=rev,
+            )
+        if self._skip:
+            rows = rows[self._skip:]
+        if self._limit is not None:
+            rows = rows[:self._limit]
+        return rows
+
+    async def to_list(self, length=None):
+        rows = self._run()
+        if length is not None:
+            rows = rows[:length]
+        return rows
+
+    def __aiter__(self):
+        self._iter_rows = self._run()
+        self._iter_idx = 0
+        return self
+
+    async def __anext__(self):
+        if self._iter_idx >= len(self._iter_rows):
+            raise StopAsyncIteration
+        row = self._iter_rows[self._iter_idx]
+        self._iter_idx += 1
+        return row
+
+
+class _SqliteCollection:
+    def __init__(self, store, name):
+        self._store = store
+        self._name = name
+        self._unique_fields = set()
+
+    async def create_index(self, keys, unique=False):
+        if unique and isinstance(keys, str):
+            self._unique_fields.add(keys)
+
+    def _find_all_sync(self, flt):
+        with self._store.lock:
+            cur = self._store.conn.execute("SELECT data FROM docs WHERE col = ?", (self._name,))
+            out = []
+            for (raw,) in cur.fetchall():
+                doc = _loads(raw)
+                if _matches(doc, flt):
+                    out.append(doc)
+            return out
+
+    async def find_one(self, flt=None, projection=None):
+        with self._store.lock:
+            cur = self._store.conn.execute("SELECT data FROM docs WHERE col = ?", (self._name,))
+            for (raw,) in cur.fetchall():
+                doc = _loads(raw)
+                if _matches(doc, flt):
+                    return doc
+            return None
+
+    def find(self, flt=None, projection=None):
+        return _SqliteCursor(self, flt, projection)
+
+    async def count_documents(self, flt=None):
+        return len(self._find_all_sync(flt or {}))
+
+    async def insert_one(self, doc):
+        d = copy.deepcopy(doc)
+        if "_id" not in d or d["_id"] is None:
+            d["_id"] = ObjectId()
+        key = _id_key(d["_id"])
+        with self._store.lock:
+            if self._unique_fields:
+                existing = self._find_all_sync({})
+                for uf in self._unique_fields:
+                    uv, ok = _get_field(d, uf)
+                    if ok and any(_get_field(ex, uf) == (uv, True) for ex in existing):
+                        raise DuplicateKeyError(f"Duplicate key on {uf}")
+            try:
+                self._store.conn.execute(
+                    "INSERT INTO docs (col, id, data) VALUES (?, ?, ?)",
+                    (self._name, key, _dumps(d)),
+                )
+                self._store.conn.commit()
+            except sqlite3.IntegrityError as e:
+                raise DuplicateKeyError(str(e)) from e
+        return SimpleNamespace(inserted_id=d["_id"])
+
+    async def update_one(self, flt, upd, upsert=False):
+        with self._store.lock:
+            cur = self._store.conn.execute("SELECT id, data FROM docs WHERE col = ?", (self._name,))
+            for row_id, raw in cur.fetchall():
+                doc = _loads(raw)
+                if _matches(doc, flt):
+                    new_doc = _apply_update(doc, upd)
+                    self._store.conn.execute(
+                        "UPDATE docs SET data = ? WHERE col = ? AND id = ?",
+                        (_dumps(new_doc), self._name, row_id),
+                    )
+                    self._store.conn.commit()
+                    mod = 1 if new_doc != doc else 0
+                    return SimpleNamespace(matched_count=1, modified_count=mod)
+            if upsert:
+                base = {k: v for k, v in (flt or {}).items() if not str(k).startswith("$") and not isinstance(v, dict)}
+                new_doc = _apply_update(base, upd)
+                if "_id" not in new_doc or new_doc["_id"] is None:
+                    new_doc["_id"] = ObjectId()
+                self._store.conn.execute(
+                    "INSERT INTO docs (col, id, data) VALUES (?, ?, ?)",
+                    (self._name, _id_key(new_doc["_id"]), _dumps(new_doc)),
+                )
+                self._store.conn.commit()
+                return SimpleNamespace(matched_count=0, modified_count=1)
+            return SimpleNamespace(matched_count=0, modified_count=0)
+
+    async def find_one_and_update(self, flt, upd):
+        with self._store.lock:
+            cur = self._store.conn.execute("SELECT id, data FROM docs WHERE col = ?", (self._name,))
+            for row_id, raw in cur.fetchall():
+                doc = _loads(raw)
+                if _matches(doc, flt):
+                    new_doc = _apply_update(doc, upd)
+                    self._store.conn.execute(
+                        "UPDATE docs SET data = ? WHERE col = ? AND id = ?",
+                        (_dumps(new_doc), self._name, row_id),
+                    )
+                    self._store.conn.commit()
+                    return doc
+            return None
+
+    async def delete_many(self, flt):
+        with self._store.lock:
+            cur = self._store.conn.execute("SELECT id, data FROM docs WHERE col = ?", (self._name,))
+            del_ids = [row_id for row_id, raw in cur.fetchall() if _matches(_loads(raw), flt)]
+            if del_ids:
+                placeholders = ",".join("?" for _ in del_ids)
+                self._store.conn.execute(
+                    f"DELETE FROM docs WHERE col = ? AND id IN ({placeholders})",
+                    (self._name, *del_ids),
+                )
+                self._store.conn.commit()
+            return SimpleNamespace(deleted_count=len(del_ids))
+
+
+class _SqliteStore:
+    def __init__(self, path):
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        self.lock = threading.RLock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (col, id))"
+        )
+        self.conn.commit()
+        self._cols = {}
+
+    def __getitem__(self, name):
+        if name not in self._cols:
+            self._cols[name] = _SqliteCollection(self, name)
+        return self._cols[name]
+
+
+# ==================== Backend Selection & Proxy ====================
+_client = None
+_mongo_db = None
+_sqlite_store = None
+
+
+def _activate_sqlite(reason=""):
+    global _mongo_db, _sqlite_store
+    _mongo_db = None
+    if _sqlite_store is None:
+        _sqlite_store = _SqliteStore(SQLITE_PATH)
+    if reason:
+        print(f"[db] {reason} -> using built-in SQLite ({SQLITE_PATH})")
+    else:
+        print(f"[db] Using built-in SQLite ({SQLITE_PATH})")
+
+
+if DATABASE_URL:
+    try:
+        _client_kwargs = {"serverSelectionTimeoutMS": 5000, "connectTimeoutMS": 5000}
+        if (
+            DATABASE_URL.startswith("mongodb+srv://")
+            or "tls=true" in DATABASE_URL.lower()
+            or "ssl=true" in DATABASE_URL.lower()
+        ):
+            _client_kwargs["tlsCAFile"] = certifi.where()
+        _client = AsyncIOMotorClient(DATABASE_URL, **_client_kwargs)
+        _mongo_db = _client[DB_NAME]
+    except Exception as e:
+        _activate_sqlite(f"MongoDB config error ({e})")
+else:
+    _activate_sqlite("No DATABASE_URL/MONGO_URL set")
+
+
+class _CollectionProxy:
+    def __init__(self, name):
+        self._name = name
+
+    def _target(self):
+        if _mongo_db is not None:
+            return _mongo_db[self._name]
+        if _sqlite_store is None:
+            _activate_sqlite()
+        return _sqlite_store[self._name]
+
+    def __getattr__(self, item):
+        return getattr(self._target(), item)
+
+
+db = None  # kept for backwards compatibility if imported
+users = _CollectionProxy("users")
+orders = _CollectionProxy("orders")            # history of everything a user bought
+txns = _CollectionProxy("transactions")        # recharge requests
+used_utrs = _CollectionProxy("used_utrs")      # UTR / txn ids that can never be used again
+tasks = _CollectionProxy("s3_tasks")           # running OTP orders (Server 3 + WhatsApp)
+smm_orders = _CollectionProxy("smm_orders")
+settings_col = _CollectionProxy("settings")
 
 DEFAULTS = {
     "services": {"tg": True, "wa": True, "otp": True, "smm": True},
@@ -45,19 +432,27 @@ def utcnow():
 
 
 async def init_indexes():
-    for attempt in range(1, 6):
-        try:
-            await tasks.create_index("order_id", unique=True)
-            await tasks.create_index("status")
-            await smm_orders.create_index([("user_id", 1), ("order_id", 1)])
-            await orders.create_index([("user_id", 1), ("date", -1)])
-            await txns.create_index("status")
-            return
-        except Exception as e:
-            print(f"[db] MongoDB connection attempt {attempt}/5 failed: {e}")
-            if attempt == 5:
-                raise
-            await asyncio.sleep(3)
+    if _mongo_db is not None and _client is not None:
+        for attempt in range(1, 4):
+            try:
+                await _client.admin.command("ping")
+                await tasks.create_index("order_id", unique=True)
+                await tasks.create_index("status")
+                await smm_orders.create_index([("user_id", 1), ("order_id", 1)])
+                await orders.create_index([("user_id", 1), ("date", -1)])
+                await txns.create_index("status")
+                print("[db] Connected to MongoDB successfully.")
+                return
+            except Exception as e:
+                print(f"[db] MongoDB connection attempt {attempt}/3 failed: {e}")
+                if attempt < 3:
+                    await asyncio.sleep(2)
+        _activate_sqlite("MongoDB unreachable")
+    await tasks.create_index("order_id", unique=True)
+    await tasks.create_index("status")
+    await smm_orders.create_index([("user_id", 1), ("order_id", 1)])
+    await orders.create_index([("user_id", 1), ("date", -1)])
+    await txns.create_index("status")
 
 
 async def get_settings(force=False):

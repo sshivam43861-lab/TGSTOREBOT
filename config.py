@@ -40,10 +40,7 @@ if not ADMIN_IDS:
     raise RuntimeError("Missing required setting in environment: ADMIN_ID or ADMIN_IDS")
 
 DATABASE_URL = _get_env("DATABASE_URL", "MONGO_URL", "MONGODB_URI", "MONGO_URI")
-if not DATABASE_URL:
-    raise RuntimeError(
-        "Missing MongoDB connection string. Set DATABASE_URL (or link Railway MongoDB which sets MONGO_URL)."
-    )
+SQLITE_PATH = _get_env("SQLITE_PATH", default="/data/bot.db" if os.path.isdir("/data") else "bot_data.db")
 
 DB_NAME = _get_env("DB_NAME", default="TG_X_STOREZBOT")
 QC_API_BASE = _get_env("QC_API_BASE", "QC_API_URL").rstrip("/")
