@@ -24,7 +24,12 @@ async def alert_admins(text, key=None, every=600):
     if _bot is None:
         print("[alert]", text)
         return
-    for a in ADMIN_IDS:
+    try:
+        from db import get_admins
+        admins = await get_admins()
+    except Exception:
+        admins = ADMIN_IDS
+    for a in admins:
         try:
             await _bot.send_message(a, text, parse_mode="HTML")
         except Exception:

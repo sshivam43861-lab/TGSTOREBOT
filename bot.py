@@ -14,7 +14,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Message, CallbackQuery
 
 from config import BOT_TOKEN, BOT_TITLE, ADMIN_IDS, PORT
-from db import users, init_indexes, get_settings, get_force_channels, utcnow
+from db import users, init_indexes, get_settings, get_force_channels, is_admin, utcnow
 import notify
 import qc
 import admin
@@ -56,7 +56,7 @@ class UserMiddleware(BaseMiddleware):
             elif doc.get("username") != u.username:
                 await users.update_one({"_id": u.id}, {"$set": {"username": u.username, "name": u.full_name}})
 
-            if u.id not in ADMIN_IDS and await get_force_channels():
+            if not await is_admin(u.id) and await get_force_channels():
                 if isinstance(event, CallbackQuery) and event.data == "verify_join":
                     return await handler(event, data)
                 if not await home.is_member(data["bot"], u.id):

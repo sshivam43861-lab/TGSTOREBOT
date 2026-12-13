@@ -4,7 +4,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
-from db import service_on, get_balance
+from db import service_on, get_balance, tg_stock, charge, refund, orders, utcnow
 from flows import s2_view, buy_tg, tg_code
 from flags import flag_for, strip_flags
 from notify import log_event
@@ -20,8 +20,36 @@ class TGState(StatesGroup):
     waiting_search = State()
 
 
+async def _local_stock_rows():
+    unsold = await tg_stock.find({"sold": {"$ne": True}}).to_list(500)
+    grouped = {}
+    for item in unsold:
+        country = str(item.get("country") or "Other").strip()
+        price = round(float(item.get("price") or 0), 2)
+        key = (country.lower(), price)
+        if key not in grouped:
+            grouped[key] = {
+                "country_code": f"LOC_{len(grouped)}",
+                "name": country,
+                "my_price": price,
+                "stock": 0,
+                "local": True,
+                "country_key": country,
+            }
+        grouped[key]["stock"] += 1
+    return list(grouped.values())
+
+
+async def _all_tg_rows():
+    local = await _local_stock_rows()
+    api_rows = await s2_view()
+    if api_rows is None and not local:
+        return None
+    return local + (api_rows or [])
+
+
 async def build_menu(page=0, query=None):
-    rows = await s2_view()
+    rows = await _all_tg_rows()
     if rows is None:
         return (
             "❌ <b>Service is temporarily unavailable.</b>\n<i>Please try again later.</i>",
@@ -122,7 +150,7 @@ async def country(cq: CallbackQuery):
         return
     code = cq.data.split(":", 2)[2]
     await cq.answer("🔄 Fetching details...")
-    rows = await s2_view()
+    rows = await _all_tg_rows() or []
     row = next((r for r in rows or [] if r.get("country_code") == code), None)
     if not row:
         return await cq.answer("❌ Country no longer available", show_alert=True)
@@ -160,7 +188,53 @@ async def confirm(cq: CallbackQuery):
     _, _, code, shown = cq.data.split(":", 3)
     await cq.answer("🔄 Processing purchase...")
     await edit(cq, "<b>🔄 Processing Purchase...</b>\n<i>Contacting servers...</i>")
-    r = await buy_tg(cq.from_user.id, code, float(shown))
+    if code.startswith("LOC_"):
+        all_rows = await _all_tg_rows() or []
+        row = next((x for x in all_rows if x.get("country_code") == code), None)
+        if not row:
+            r = {"kind": "fail", "text": "❌ Stock sold out."}
+        else:
+            price = row["my_price"]
+            if not await charge(cq.from_user.id, price):
+                r = {"kind": "funds", "need": round(price - await get_balance(cq.from_user.id), 2)}
+            else:
+                acc = await tg_stock.find_one_and_update(
+                    {"country": row["country_key"], "price": price, "sold": {"$ne": True}},
+                    {"$set": {"sold": True, "sold_to": cq.from_user.id, "sold_at": utcnow()}},
+                )
+                if not acc:
+                    await refund(cq.from_user.id, price)
+                    r = {"kind": "fail", "text": "❌ Stock just sold out. You were not charged."}
+                else:
+                    order = {
+                        "user_id": cq.from_user.id,
+                        "type": "tg",
+                        "title": f"Telegram · {row['name']}",
+                        "number": acc["number"],
+                        "password": acc.get("details") or "",
+                        "price": price,
+                        "date": utcnow(),
+                    }
+                    await orders.insert_one(order)
+                    await log_event(
+                        f"✈️ <b>Telegram Account Purchased (Stock)</b>\n"
+                        f"• <b>User:</b> <code>{cq.from_user.id}</code>\n"
+                        f"• <b>Country:</b> {esc(row['name'])}\n"
+                        f"• <b>Price:</b> {fmt_curr(price)}"
+                    )
+                    bal = await get_balance(cq.from_user.id)
+                    details = f"\n🔐 <b>Details / Pass:</b> <code>{esc(acc.get('details'))}</code>" if acc.get("details") else ""
+                    return await edit(
+                        cq,
+                        f"<pre>✅ Purchased Successfully!</pre>\n{LINE}\n"
+                        f"<b>🌍 Country:</b> {esc(row['name'])}\n"
+                        f"<b>📞 Number:</b> <code>{esc(acc['number'])}</code>{details}\n"
+                        f"<b>🏷️ Price:</b> {fmt_short(price)}\n"
+                        f"<b>💸 Balance:</b> {fmt_curr(bal)}",
+                        KB([B("📋 Copy Number", copy=acc["number"])], [B("🏠 Main Menu", "back_main", style="primary")]),
+                    )
+    else:
+        r = await buy_tg(cq.from_user.id, code, float(shown))
     back = KB([B("◾ Back", "s2:page:0")], [B("◾ Home", "back_main")])
     k = r["kind"]
     if k == "ok":

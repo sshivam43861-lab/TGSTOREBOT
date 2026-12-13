@@ -7,14 +7,17 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
 import asyncio
 from config import ADMIN_IDS, BOT_TITLE
-from db import get_settings, set_setting, users, get_log_channels, get_force_channels
+from db import get_settings, set_setting, users, tg_stock, get_log_channels, get_force_channels, get_admins, is_admin, get_panels, utcnow
+import panels
 from notify import get_bot
 from flows import admin_credit, admin_debit
 from qc import qc, get_api_base
 from utils import B, KB, esc, fmt_curr, edit, SEP
 
 router = Router()
-IS_ADMIN = F.from_user.id.in_(ADMIN_IDS)
+async def IS_ADMIN(event):
+    u = getattr(event, 'from_user', None)
+    return bool(u and await is_admin(u.id))
 
 SERVICES = [("tg", "Telegram Accounts"), ("wa", "WhatsApp Accounts"), ("otp", "All Apps OTP"), ("smm", "SMM Panel")]
 APIS = [("s2", "Server 2", "Telegram accounts"), ("s3", "Server 3", "OTP + WhatsApp"), ("smm", "SMM Panel", "social media")]
@@ -39,6 +42,12 @@ class Adm(StatesGroup):
     broadcast = State()
     add_log = State()
     add_fjoin = State()
+    add_admin = State()
+    add_stock = State()
+    panel_name = State()
+    panel_url = State()
+    panel_key = State()
+    panel_profit = State()
 
 
 def mask(v, keep=6):
@@ -61,6 +70,8 @@ async def home(target):
         [B("🔑 API Keys", "adm:api"), B("💰 Live Balances", "adm:bal")],
         [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
         [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
+        [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
+        [B("📥 Add TG Stock (IDs)", "adm:stock")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
     )
     await edit(target, text, kb)
@@ -77,6 +88,8 @@ async def admin_cmd(msg: Message, state: FSMContext):
             [B("🔑 API Keys", "adm:api"), B("💰 Live Balances", "adm:bal")],
             [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
         [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
+        [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
+        [B("📥 Add TG Stock (IDs)", "adm:stock")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
         ),
     )
@@ -643,4 +656,287 @@ async def fjoin_add_save(msg: Message, state: FSMContext):
         f"✅ Force Join channel added: <b>{esc(title)}</b> (<code>{esc(cid)}</code>)",
         parse_mode="HTML",
         reply_markup=KB([B("🔐 Force Join", "adm:fjoin", style="primary")]),
+    )
+
+
+# ============================== manage admins ==============================
+async def render_admins(target):
+    adms = await get_admins()
+    lines = []
+    rows = []
+    for aid in adms:
+        is_owner = aid in ADMIN_IDS
+        tag = " (Owner)" if is_owner else ""
+        lines.append(f"• <code>{aid}</code>{tag}")
+        if not is_owner:
+            rows.append([B(f"🗑 Remove {aid}", f"adm:admdel:{aid}", style="danger")])
+    rows.append([B("➕ Add Admin", "adm:admadd", style="success")])
+    rows.append([B("⬅️ Back", "adm:home", style="primary")])
+    await edit(
+        target,
+        f"👑 <b>Manage Admins</b>\n{SEP}\n" + "\n".join(lines) +
+        "\n\n<i>Admins can use /admin, approve payments, add stock, channels &amp; panels.</i>",
+        KB(*rows),
+    )
+
+
+@router.callback_query(F.data == "adm:admins", IS_ADMIN)
+async def admins_menu(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    await render_admins(cq)
+
+
+@router.callback_query(F.data.startswith("adm:admdel:"), IS_ADMIN)
+async def admin_del(cq: CallbackQuery):
+    target_id = int(cq.data.split(":")[2])
+    if target_id in ADMIN_IDS:
+        return await cq.answer("Owner cannot be removed.", show_alert=True)
+    s = await get_settings()
+    adms = [int(x) for x in (s.get("admins") or []) if int(x) != target_id]
+    await set_setting(admins=adms)
+    await cq.answer(f"Removed {target_id}")
+    await render_admins(cq)
+
+
+@router.callback_query(F.data == "adm:admadd", IS_ADMIN)
+async def admin_add_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.add_admin)
+    await edit(
+        cq,
+        f"➕ <b>Add New Admin</b>\n{SEP}\n"
+        "Send the user's numeric <b>Telegram User ID</b> (example: <code>123456789</code>)\n"
+        "Or <b>forward</b> any message from that user.",
+        KB([B("❌ Cancel", "adm:admins", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.add_admin), IS_ADMIN)
+async def admin_add_save(msg: Message, state: FSMContext):
+    if msg.text and msg.text.startswith("/"):
+        return
+    uid = None
+    if getattr(msg, "forward_from", None):
+        uid = msg.forward_from.id
+    elif msg.text and msg.text.strip().isdigit():
+        uid = int(msg.text.strip())
+    if not uid:
+        return await msg.answer("❌ Send a valid numeric User ID (e.g. <code>123456789</code>).", parse_mode="HTML")
+    adms = await get_admins()
+    if uid not in adms:
+        adms.append(uid)
+        await set_setting(admins=adms)
+    await state.clear()
+    await msg.answer(
+        f"✅ User <code>{uid}</code> is now an <b>Admin</b>.",
+        parse_mode="HTML",
+        reply_markup=KB([B("👑 Manage Admins", "adm:admins", style="primary")]),
+    )
+
+
+# ============================== TG stock (manual IDs) ==============================
+async def render_stock(target):
+    unsold = await tg_stock.find({"sold": {"$ne": True}}).to_list(500)
+    counts = {}
+    for item in unsold:
+        c = f"{item.get('country', 'Other')} (₹{float(item.get('price') or 0):g})"
+        counts[c] = counts.get(c, 0) + 1
+    lines = [f"• <b>{esc(k)}:</b> {v} left" for k, v in counts.items()] if counts else ["<i>No manual TG stock uploaded yet.</i>"]
+    await edit(
+        target,
+        f"📥 <b>Manual TG Account Stock ({len(unsold)} total)</b>\n{SEP}\n" + "\n".join(lines),
+        KB(
+            [B("➕ Add TG Accounts / IDs", "adm:stadd", style="success")],
+            [B("🗑 Clear All Unsold Stock", "adm:stclr", style="danger")] if unsold else [],
+            [B("⬅️ Back", "adm:home", style="primary")],
+        ),
+    )
+
+
+@router.callback_query(F.data == "adm:stock", IS_ADMIN)
+async def stock_menu(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    await render_stock(cq)
+
+
+@router.callback_query(F.data == "adm:stclr", IS_ADMIN)
+async def stock_clear(cq: CallbackQuery):
+    await tg_stock.delete_many({"sold": {"$ne": True}})
+    await cq.answer("Unsold stock cleared.")
+    await render_stock(cq)
+
+
+@router.callback_query(F.data == "adm:stadd", IS_ADMIN)
+async def stock_add_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.add_stock)
+    await edit(
+        cq,
+        f"➕ <b>Add Telegram Account IDs</b>\n{SEP}\n"
+        "Send one account per line in this format:\n"
+        "<code>Country | Price | Number | Details/2FA</code>\n\n"
+        "<b>Example:</b>\n"
+        "<code>India 🇮🇳 | 45 | +919876543210 | 2FA: 1234</code>\n"
+        "<code>USA 🇺🇸 | 35 | +15551234567 | Session/Pass</code>",
+        KB([B("❌ Cancel", "adm:stock", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.add_stock), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def stock_add_save(msg: Message, state: FSMContext):
+    added = 0
+    for line in msg.text.splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 3:
+            continue
+        country = parts[0] or "Other"
+        try:
+            price = round(float(parts[1].replace("₹", "").strip()), 2)
+        except Exception:
+            continue
+        number = parts[2]
+        details = parts[3] if len(parts) > 3 else ""
+        if not number or price <= 0:
+            continue
+        await tg_stock.insert_one({
+            "country": country,
+            "price": price,
+            "number": number,
+            "details": details,
+            "sold": False,
+            "added_by": msg.from_user.id,
+            "created_at": utcnow(),
+        })
+        added += 1
+    if not added:
+        return await msg.answer("❌ Invalid format. Use: <code>Country | Price | Number | Details</code>", parse_mode="HTML")
+    await state.clear()
+    await msg.answer(
+        f"✅ Added <b>{added}</b> Telegram account(s) to automatic stock!",
+        parse_mode="HTML",
+        reply_markup=KB([B("📥 TG Stock", "adm:stock", style="primary")]),
+    )
+
+
+# ============================== custom panels & servers ==============================
+async def render_panels(target):
+    plist = await get_panels()
+    lines = []
+    rows = [
+        [B("🔑 Built-in Server Keys (S2/S3/SMM)", "adm:api", style="primary")],
+    ]
+    for p in plist:
+        st = "🟢 ON" if p.get("active", True) else "🔴 OFF"
+        lines.append(f"• <b>{esc(p['name'])}</b> ({p['kind']}) — {st} · +{float(p.get('profit') or 0):g}%")
+        rows.append([
+            B(f"{'✅' if p.get('active', True) else '❌'} {p['name'][:18]}", f"adm:ptog2:{p['id']}"),
+            B("🗑 Delete", f"adm:pdel:{p['id']}", style="danger"),
+        ])
+    if not lines:
+        lines = ["<i>No custom external panels added yet.</i>"]
+    rows.append([B("➕ Add SMM v2 Panel", "adm:padd:smm_v2", style="success")])
+    rows.append([B("⬅️ Back", "adm:home", style="primary")])
+    await edit(
+        target,
+        f"🖥 <b>Panels &amp; Servers</b>\n{SEP}\n" + "\n".join(lines),
+        KB(*rows),
+    )
+
+
+@router.callback_query(F.data == "adm:panels", IS_ADMIN)
+async def panels_menu(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    await render_panels(cq)
+
+
+@router.callback_query(F.data.startswith("adm:ptog2:"), IS_ADMIN)
+async def panel_toggle(cq: CallbackQuery):
+    pid = cq.data.split(":")[2]
+    plist = await get_panels()
+    for p in plist:
+        if p["id"] == pid:
+            p["active"] = not p.get("active", True)
+            break
+    await set_setting(panels=plist)
+    await cq.answer("Updated")
+    await render_panels(cq)
+
+
+@router.callback_query(F.data.startswith("adm:pdel:"), IS_ADMIN)
+async def panel_delete(cq: CallbackQuery):
+    pid = cq.data.split(":")[2]
+    plist = [p for p in await get_panels() if p["id"] != pid]
+    await set_setting(panels=plist)
+    await cq.answer("Deleted")
+    await render_panels(cq)
+
+
+@router.callback_query(F.data.startswith("adm:padd:"), IS_ADMIN)
+async def panel_add_start(cq: CallbackQuery, state: FSMContext):
+    kind = cq.data.split(":")[2]
+    await cq.answer()
+    await state.set_state(Adm.panel_name)
+    await state.update_data(p_kind=kind)
+    await edit(
+        cq,
+        "➕ <b>Add Custom Panel (1/4)</b>\nSend a display name for this panel (example: <code>Fast SMM</code>):",
+        KB([B("❌ Cancel", "adm:panels", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.panel_name), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def panel_got_name(msg: Message, state: FSMContext):
+    await state.update_data(p_name=msg.text.strip()[:40])
+    await state.set_state(Adm.panel_url)
+    await msg.answer("🌐 <b>Step 2/4:</b> Send the Panel API URL (example: <code>https://example.com/api/v2</code>):", parse_mode="HTML")
+
+
+@router.message(StateFilter(Adm.panel_url), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def panel_got_url(msg: Message, state: FSMContext):
+    url = msg.text.strip()
+    if not url.startswith(("http://", "https://")):
+        return await msg.answer("❌ URL must start with http:// or https://")
+    await state.update_data(p_url=url)
+    await state.set_state(Adm.panel_key)
+    await msg.answer("🔑 <b>Step 3/4:</b> Send your Panel API Key:", parse_mode="HTML")
+
+
+@router.message(StateFilter(Adm.panel_key), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def panel_got_key(msg: Message, state: FSMContext):
+    key = msg.text.strip()
+    await _del(msg)
+    await state.update_data(p_key=key)
+    await state.set_state(Adm.panel_profit)
+    await msg.answer("📈 <b>Step 4/4:</b> Send your Profit % (example: <code>20</code>):", parse_mode="HTML")
+
+
+@router.message(StateFilter(Adm.panel_profit), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def panel_got_profit(msg: Message, state: FSMContext):
+    try:
+        pct = float(msg.text.strip().replace("%", ""))
+        assert 0 <= pct <= 1000
+    except Exception:
+        return await msg.answer("❌ Send a number between 0 and 1000.")
+    d = await state.get_data()
+    await state.clear()
+    ok, bal, info = await panels.smm_v2_balance(d["p_url"], d["p_key"])
+    plist = await get_panels()
+    plist.append({
+        "id": uuid.uuid4().hex[:8],
+        "name": d["p_name"],
+        "kind": d["p_kind"],
+        "base_url": d["p_url"],
+        "api_key": d["p_key"],
+        "profit": round(pct, 2),
+        "active": True,
+    })
+    await set_setting(panels=plist)
+    note = f"💰 Live Balance: <b>{esc(bal)} {esc(info)}</b>" if ok else f"⚠️ Saved (balance check note: {esc(info)})"
+    await msg.answer(
+        f"✅ Panel <b>{esc(d['p_name'])}</b> added!\n{note}",
+        parse_mode="HTML",
+        reply_markup=KB([B("🖥 Panels & Servers", "adm:panels", style="primary")]),
     )

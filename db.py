@@ -13,7 +13,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import DuplicateKeyError
 
-from config import DATABASE_URL, DB_NAME, UPI_ID, QC_API_BASE, SQLITE_PATH, LOG_CHANNELS, CHECK_CHANNELS, JOIN_URLS
+from config import DATABASE_URL, DB_NAME, UPI_ID, QC_API_BASE, SQLITE_PATH, LOG_CHANNELS, CHECK_CHANNELS, JOIN_URLS, ADMIN_IDS
 import notify
 
 
@@ -408,6 +408,7 @@ used_utrs = _CollectionProxy("used_utrs")      # UTR / txn ids that can never be
 tasks = _CollectionProxy("s3_tasks")           # running OTP orders (Server 3 + WhatsApp)
 smm_orders = _CollectionProxy("smm_orders")
 settings_col = _CollectionProxy("settings")
+tg_stock = _CollectionProxy("tg_stock")
 
 def _default_force_channels():
     out = []
@@ -438,6 +439,8 @@ DEFAULTS = {
     "MANUAL_QR_FILE_ID": None,
     "log_channels": list(LOG_CHANNELS),
     "force_channels": _default_force_channels(),
+    "admins": list(ADMIN_IDS),
+    "panels": [],
 }
 
 _cache = {"t": 0.0, "v": None}
@@ -521,6 +524,29 @@ async def get_log_channels():
 
 async def get_force_channels():
     return list((await get_settings()).get("force_channels") or [])
+
+
+async def get_admins():
+    extra = (await get_settings()).get("admins") or []
+    out = list(ADMIN_IDS)
+    for x in extra:
+        try:
+            xi = int(x)
+            if xi not in out:
+                out.append(xi)
+        except Exception:
+            pass
+    return out
+
+
+async def is_admin(uid):
+    if uid in ADMIN_IDS:
+        return True
+    return int(uid) in await get_admins()
+
+
+async def get_panels():
+    return list((await get_settings()).get("panels") or [])
 
 
 # ---------- wallet (atomic) ----------

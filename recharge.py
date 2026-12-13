@@ -8,8 +8,8 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery, BufferedInputFile
-from config import ADMIN_IDS, BOT_TITLE, SUPPORT_LINK
-from db import get_settings, txns, users, utcnow
+from config import BOT_TITLE, SUPPORT_LINK
+from db import get_settings, get_admins, is_admin, txns, users, utcnow
 import payments
 from payments import MIN_AUTO_UPI, MAX_AUTO_UPI, VERIFY_ATTEMPTS, VERIFY_GAP
 from notify import get_bot, log_event
@@ -260,7 +260,7 @@ async def _submit(msg: Message, state: FSMContext, method):
         f"<b>Amount:</b> {fmt_curr(amt)}\n" + (f"<b>UTR:</b> <code>{esc(utr)}</code>\n" if utr else "")
     )
     kb = KB([B("✅ Approve", f"rc:ok:{tid}", style="success"), B("❌ Decline", f"rc:no:{tid}", style="danger")])
-    for a in ADMIN_IDS:
+    for a in await get_admins():
         try:
             await get_bot().send_photo(a, photo, caption=cap, parse_mode="HTML", reply_markup=kb)
         except Exception:
@@ -291,7 +291,7 @@ async def need_photo(msg: Message):
 
 @router.callback_query(F.data.startswith("rc:ok:") | F.data.startswith("rc:no:"))
 async def decide(cq: CallbackQuery):
-    if cq.from_user.id not in ADMIN_IDS:
+    if not await is_admin(cq.from_user.id):
         return await cq.answer("Not allowed.", show_alert=True)
     _, action, tid = cq.data.split(":", 2)
     bot = get_bot()

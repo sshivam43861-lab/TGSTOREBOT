@@ -7,8 +7,9 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
-from db import service_on, get_balance, smm_orders, profit_pct
+from db import service_on, get_balance, smm_orders, profit_pct, get_panels
 from flows import smm_catalog, smm_cost, buy_smm, smm_sync_order, smm_refill, needs_comments, is_package, with_profit
+import panels
 from notify import get_bot, log_event
 from utils import B, KB, esc, fmt_curr, short, edit, chunk, pager_row, SEP
 
@@ -39,6 +40,8 @@ class SMMState(StatesGroup):
     waiting_link = State()
     waiting_quantity = State()
     waiting_comments = State()
+    waiting_cp_link = State()
+    waiting_cp_qty = State()
 
 
 def status_label(st):
@@ -583,3 +586,109 @@ async def smm_loop():
         except Exception as e:
             print(f"[smm-loop] {e!r}")
         await asyncio.sleep(120)
+
+
+# ---- custom admin-added SMM v2 panels ----
+@router.callback_query(F.data.startswith("cp:"))
+async def cp_list(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    _, pid, page = cq.data.split(":", 2)
+    page = int(page)
+    p = next((x for x in await get_panels() if x["id"] == pid and x.get("active", True)), None)
+    if not p:
+        return await cq.answer("⚠️ Panel is unavailable.", show_alert=True)
+    await cq.answer()
+    svcs = await panels.smm_v2_services(p)
+    if not svcs:
+        return await edit(cq, "⚠️ Could not load services from this panel.", KB([B("⬅️ Back", "more_services", style="primary")]))
+    pct = float(p.get("profit") or 0.0)
+    pages = max(1, -(-len(svcs) // PAGE_SERVICES))
+    page = max(0, min(page, pages - 1))
+    rows = [
+        [B(f"{fmt_curr(with_profit(s.get('rate', 0), pct))} · {short(s.get('name', ''), 38)}", f"cps:{pid}:{s['service']}")]
+        for s in svcs[page * PAGE_SERVICES:(page + 1) * PAGE_SERVICES]
+    ]
+    pr = pager_row(page, pages, lambda pg: f"cp:{pid}:{pg}", "sm_noop")
+    if pr:
+        rows.append(pr)
+    rows.append([B("⬅️ Back", "more_services", style="primary")])
+    await edit(cq, f"🌐 <b>{esc(p['name'])}</b>\n{SEP}\n<i>{len(svcs)} services · price per 1000</i>", KB(*rows))
+
+
+@router.callback_query(F.data.startswith("cps:"))
+async def cp_detail(cq: CallbackQuery, state: FSMContext):
+    _, pid, sid = cq.data.split(":", 2)
+    p = next((x for x in await get_panels() if x["id"] == pid and x.get("active", True)), None)
+    if not p:
+        return await cq.answer("⚠️ Panel unavailable.", show_alert=True)
+    svcs = await panels.smm_v2_services(p) or []
+    srv = next((s for s in svcs if str(s.get("service")) == str(sid)), None)
+    if not srv:
+        return await cq.answer("❌ Service not found.", show_alert=True)
+    pct = float(p.get("profit") or 0.0)
+    rate = with_profit(srv.get("rate", 0), pct)
+    await state.update_data(cp_pid=pid, cp_sid=str(sid))
+    await cq.answer()
+    await edit(
+        cq,
+        f"🌐 <b>{esc(p['name'])}</b>\n{SEP}\n"
+        f"<blockquote><b>🏷️ Service:</b> {esc(srv.get('name', ''))}\n"
+        f"<b>💰 Price:</b> {fmt_curr(rate)} per 1000\n"
+        f"<b>📊 Limits:</b> Min {srv.get('min', 1)} / Max {srv.get('max', 100000)}</blockquote>",
+        KB([B("🛒 Order Now", f"cpo:{pid}:{sid}", style="success")], [B("⬅️ Back", f"cp:{pid}:0", style="primary")]),
+    )
+
+
+@router.callback_query(F.data.startswith("cpo:"))
+async def cp_order_start(cq: CallbackQuery, state: FSMContext):
+    _, pid, sid = cq.data.split(":", 2)
+    await state.update_data(cp_pid=pid, cp_sid=sid)
+    await state.set_state(SMMState.waiting_cp_link)
+    await cq.answer()
+    await edit(cq, "🔗 <b>Send target link:</b>", KB([B("❌ Cancel", f"cps:{pid}:{sid}", style="danger")]))
+
+
+@router.message(StateFilter(SMMState.waiting_cp_link), F.text, ~F.text.startswith("/"))
+async def cp_got_link(msg: Message, state: FSMContext):
+    link = msg.text.strip()
+    if len(link) < 3 or re.search(r"\s", link):
+        return await msg.answer("❌ Send a valid link without spaces.")
+    data = await state.get_data()
+    await state.update_data(cp_link=link)
+    await state.set_state(SMMState.waiting_cp_qty)
+    await msg.answer("🔢 <b>Enter quantity:</b>", parse_mode="HTML", reply_markup=KB([B("❌ Cancel", f"cps:{data['cp_pid']}:{data['cp_sid']}", style="danger")]))
+
+
+@router.message(StateFilter(SMMState.waiting_cp_qty), F.text, ~F.text.startswith("/"))
+async def cp_got_qty(msg: Message, state: FSMContext):
+    raw = msg.text.strip().replace(",", "")
+    if not raw.isdigit():
+        return await msg.answer("❌ Enter a valid number.")
+    qty = int(raw)
+    data = await state.get_data()
+    pid, sid, link = data.get("cp_pid"), data.get("cp_sid"), data.get("cp_link")
+    p = next((x for x in await get_panels() if x["id"] == pid and x.get("active", True)), None)
+    svcs = (await panels.smm_v2_services(p)) if p else []
+    srv = next((s for s in (svcs or []) if str(s.get("service")) == str(sid)), None)
+    if not p or not srv:
+        await state.clear()
+        return await msg.answer("❌ Service expired.")
+    mn, mx = int(srv.get("min") or 1), int(srv.get("max") or 1000000)
+    if qty < mn or qty > mx:
+        return await msg.answer(f"❌ Quantity must be between {mn} and {mx}.")
+    await state.clear()
+    r = await panels.smm_v2_buy(msg.from_user.id, p, srv, link, qty)
+    if r["kind"] == "ok":
+        o = r["order"]
+        await log_event(f"🌐 <b>Custom Panel Order</b>\n• <b>User:</b> <code>{msg.from_user.id}</code>\n• <b>Order:</b> <code>{o['order_id']}</code>\n• <b>Cost:</b> {fmt_curr(o['cost'])}")
+        return await msg.answer(
+            f"✅ <b>Order Placed!</b>\n🆔 <code>{o['order_id']}</code>\n💸 Paid: {fmt_curr(o['cost'])}",
+            parse_mode="HTML",
+            reply_markup=KB([B("🏠 Main Menu", "back_main", style="primary")]),
+        )
+    if r["kind"] == "funds":
+        return await msg.answer(
+            f"❌ Insufficient balance. Need {fmt_curr(r['need'])} more.",
+            reply_markup=KB([B("💳 Deposit (UPI)", "recharge", style="success")]),
+        )
+    await msg.answer(r["text"], parse_mode="HTML")

@@ -2,8 +2,8 @@ from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
-from config import BOT_TITLE, SUPPORT_LINK, ADMIN_IDS
-from db import users, orders, get_force_channels
+from config import BOT_TITLE, SUPPORT_LINK
+from db import users, orders, get_force_channels, is_admin, get_panels
 from utils import B, KB, esc, fmt_curr, edit, SEP, normalize_support
 
 router = Router()
@@ -29,7 +29,7 @@ def _public_handle(url):
 
 async def is_member(bot, uid):
     """Check if user has joined all Force Join channels. Gracefully skips if bot lacks access."""
-    if uid in ADMIN_IDS:
+    if await is_admin(uid):
         return True
     fcs = await get_force_channels()
     if not fcs:
@@ -110,7 +110,7 @@ async def home_view(uid, full_name, username=None):
         row3.append(B("📜 Order History", "history", style="primary"))
     rows.append(row3)
 
-    if uid in ADMIN_IDS:
+    if await is_admin(uid):
         rows.append([B("⚙️ Admin Panel", "adm:home", style="danger")])
     return text, KB(*rows)
 
@@ -151,13 +151,17 @@ async def more_services(cq: CallbackQuery, state: FSMContext):
         f"{SEP}\n"
         "<blockquote>Select a service below:</blockquote>"
     )
-    kb = KB(
+    rows = [
         [B("💬 Buy WhatsApp Account", "wp_terms", style="success")],
         [B("🔥 All Apps OTP Panel", "s3_user_root", style="primary")],
         [B("🚀 Social Media (SMM)", "feature_smm_external", style="primary")],
-        [B("📜 Order History", "history", style="success")],
-        [B("⬅️ Back to Main Menu", "back_main", style="primary")],
-    )
+    ]
+    for p in await get_panels():
+        if p.get("active", True) and p.get("kind") == "smm_v2":
+            rows.append([B(f"🌐 {p['name'][:28]}", f"cp:{p['id']}:0", style="primary")])
+    rows.append([B("📜 Order History", "history", style="success")])
+    rows.append([B("⬅️ Back to Main Menu", "back_main", style="primary")])
+    kb = KB(*rows)
     await edit(cq, text, kb)
     await cq.answer()
 
