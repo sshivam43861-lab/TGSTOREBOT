@@ -1,12 +1,15 @@
+import os
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, FSInputFile
 from config import BOT_TITLE, SUPPORT_LINK
 from db import users, orders, get_force_channels, is_admin, get_panels
 from utils import B, KB, esc, fmt_curr, edit, SEP, normalize_support
 
 router = Router()
+_LOGO_PATH = os.path.join(os.path.dirname(__file__), "assets", "logo.jpg")
+_LOGO_FILE_ID = None
 
 
 def _support_label(link):
@@ -115,14 +118,36 @@ async def home_view(uid, full_name, username=None):
     return text, KB(*rows)
 
 
+async def _send_home(target, uid, full_name, username=None):
+    global _LOGO_FILE_ID
+    text, kb = await home_view(uid, full_name, username)
+    msg = target.message if isinstance(target, CallbackQuery) else target
+    if os.path.isfile(_LOGO_PATH):
+        try:
+            if isinstance(target, CallbackQuery):
+                try:
+                    await msg.delete()
+                except Exception:
+                    pass
+            photo = _LOGO_FILE_ID or FSInputFile(_LOGO_PATH)
+            sent = await msg.answer_photo(photo, caption=text, reply_markup=kb, parse_mode="HTML")
+            if getattr(sent, "photo", None):
+                _LOGO_FILE_ID = sent.photo[-1].file_id
+            return sent
+        except Exception:
+            _LOGO_FILE_ID = None
+    if isinstance(target, CallbackQuery):
+        return await edit(target, text, kb)
+    return await msg.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
 @router.message(Command("start"))
 async def start(msg: Message, state: FSMContext):
     await state.clear()
     if not await is_member(msg.bot, msg.from_user.id):
         text, kb = await join_prompt()
         return await msg.answer(text, reply_markup=kb, parse_mode="HTML")
-    text, kb = await home_view(msg.from_user.id, msg.from_user.full_name, msg.from_user.username)
-    await msg.answer(text, reply_markup=kb, parse_mode="HTML")
+    await _send_home(msg, msg.from_user.id, msg.from_user.full_name, msg.from_user.username)
 
 
 @router.callback_query(F.data == "verify_join")
@@ -131,16 +156,14 @@ async def verify_join(cq: CallbackQuery, state: FSMContext):
     if not await is_member(cq.bot, cq.from_user.id):
         return await cq.answer("❌ Please join all channels first, then tap Verify Joined!", show_alert=True)
     await cq.answer("✅ Verified!")
-    text, kb = await home_view(cq.from_user.id, cq.from_user.full_name, cq.from_user.username)
-    await edit(cq, text, kb)
+    await _send_home(cq, cq.from_user.id, cq.from_user.full_name, cq.from_user.username)
 
 
 @router.callback_query(F.data == "back_main")
 async def back_main(cq: CallbackQuery, state: FSMContext):
     await state.clear()
-    text, kb = await home_view(cq.from_user.id, cq.from_user.full_name, cq.from_user.username)
-    await edit(cq, text, kb)
     await cq.answer()
+    await _send_home(cq, cq.from_user.id, cq.from_user.full_name, cq.from_user.username)
 
 
 @router.callback_query(F.data == "more_services")

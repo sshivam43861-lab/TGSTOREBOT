@@ -45,9 +45,9 @@ class UserMiddleware(BaseMiddleware):
                         "joined": utcnow(),
                     })
                     uname = f"@{esc(u.username)}" if u.username else "N/A"
-                    await notify.log_event(
-                        f"👤 <b>New User Joined</b>\n"
-                        f"• <b>Name:</b> {esc(u.full_name)}\n"
+                    await notify.alert_admins(
+                        f"👤 <b>New User Started Bot</b>\n"
+                        f"• <b>Name:</b> <a href='tg://user?id={u.id}'>{esc(u.full_name)}</a>\n"
                         f"• <b>Username:</b> {uname}\n"
                         f"• <b>ID:</b> <code>{u.id}</code>"
                     )
