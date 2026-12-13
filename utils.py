@@ -1,11 +1,17 @@
 import time
 from html import escape
-from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, CallbackQuery,
-                           CopyTextButton, LinkPreviewOptions)
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    CallbackQuery,
+    CopyTextButton,
+    LinkPreviewOptions,
+)
 from aiogram.exceptions import TelegramBadRequest
 
-SEP = "––––––—–————––––——–––•"
+SEP = "–––––––––––––––––––––––•"
 NOPREV = LinkPreviewOptions(is_disabled=True)
+_HAS_STYLE = "style" in getattr(InlineKeyboardButton, "model_fields", {})
 
 
 def esc(t):
@@ -25,12 +31,15 @@ def short(t, n):
     return t if len(t) <= n else t[:n - 1] + "…"
 
 
-def B(text, cb=None, url=None, copy=None):
+def B(text, cb=None, url=None, copy=None, style=None):
+    kw = {}
+    if style and _HAS_STYLE:
+        kw["style"] = style
     if url:
-        return InlineKeyboardButton(text=text, url=url)
+        return InlineKeyboardButton(text=text, url=url, **kw)
     if copy is not None:
-        return InlineKeyboardButton(text=text, copy_text=CopyTextButton(text=str(copy)))
-    return InlineKeyboardButton(text=text, callback_data=cb)
+        return InlineKeyboardButton(text=text, copy_text=CopyTextButton(text=str(copy)), **kw)
+    return InlineKeyboardButton(text=text, callback_data=cb, **kw)
 
 
 def KB(*rows):

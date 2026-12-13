@@ -26,8 +26,8 @@ async def is_member(bot, uid):
 def join_prompt():
     rows = []
     for idx, url in enumerate(JOIN_URLS, start=1):
-        rows.append([B(f"📢 Join Channel {idx}", url=url)])
-    rows.append([B("✅ Verify Joined", "verify_join")])
+        rows.append([B(f"📢 Join Channel {idx}", url=url, style="primary")])
+    rows.append([B("✅ Verify Joined", "verify_join", style="success")])
     text = (
         f"🔐 <b>{esc(BOT_TITLE)} — Channel Verification</b>\n"
         f"{SEP}\n"
@@ -37,26 +37,34 @@ def join_prompt():
     return text, KB(*rows)
 
 
-async def home_view(uid, full_name):
+async def home_view(uid, full_name, username=None):
     u = await users.find_one({"_id": uid}) or {}
-    mention = f"<a href='tg://user?id={uid}'>{esc(full_name)}</a>"
+    uname_val = username if username is not None else u.get("username")
+    uname = f"@{esc(uname_val)}" if uname_val else "N/A"
+    mention = f"<a href='tg://user?id={uid}'>{esc(full_name or u.get('name') or 'User')}</a>"
     text = (
-        f"🤖 <b>{esc(BOT_TITLE)}</b>\n"
-        f"<blockquote>🤩 <b>Welcome:</b> {mention} to the Multi Service Panel Bot</blockquote>\n"
-        f"<blockquote>👤 <b><i>Select a service below to get started.</i></b></blockquote>\n"
-        f"{SEP}\n"
-        f"💸 <b>Your Balance:</b> {fmt_curr(u.get('balance', 0))}\n"
+        f"🤖 <b>{esc(BOT_TITLE)}</b>\n\n"
+        f"👥 <b>Name:</b> {mention}\n"
+        f"🆔 <b>User ID:</b> <code>{uid}</code>\n"
+        f"🎯 <b>Username:</b> {uname}\n"
+        f"💳 <b>Balance:</b> {fmt_curr(u.get('balance', 0))}\n"
+        f"{SEP}"
     )
     rows = [
-        [B("Buy Telegram Account", "buy")],
-        [B("Buy WhatsApp Account", "wp_terms")],
-        [B("All Apps OTP Panel", "s3_user_root")],
-        [B("Social Media Services", "feature_smm_external")],
-        [B("Recharge", "recharge"), B("My Profile", "stats")],
+        [B("📱 Buy Telegram", "buy"), B("💬 Buy WhatsApp", "wp_terms")],
+        [B("⚡ All Apps OTP Panel", "s3_user_root", style="success")],
+        [B("🚀 SMM-Panel", "feature_smm_external")],
+        [B("📜 Order History", "history", style="success")],
+        [B("💸 Recharge", "recharge"), B("👤 Profile", "stats")],
     ]
+    bottom = []
     sup = normalize_support(SUPPORT_LINK)
     if sup:
-        rows.append([B("💬 Support / Channel", url=sup)])
+        bottom.append(B("💬 Support", url=sup))
+    if uid in ADMIN_IDS:
+        bottom.append(B("⚙️ Settings", "adm:home", style="danger"))
+    if bottom:
+        rows.append(bottom)
     return text, KB(*rows)
 
 
@@ -66,7 +74,7 @@ async def start(msg: Message, state: FSMContext):
     if not await is_member(msg.bot, msg.from_user.id):
         text, kb = join_prompt()
         return await msg.answer(text, reply_markup=kb, parse_mode="HTML")
-    text, kb = await home_view(msg.from_user.id, msg.from_user.full_name)
+    text, kb = await home_view(msg.from_user.id, msg.from_user.full_name, msg.from_user.username)
     await msg.answer(text, reply_markup=kb, parse_mode="HTML")
 
 
@@ -76,14 +84,14 @@ async def verify_join(cq: CallbackQuery, state: FSMContext):
     if not await is_member(cq.bot, cq.from_user.id):
         return await cq.answer("❌ Please join all channels first, then tap Verify Joined!", show_alert=True)
     await cq.answer("✅ Verified!")
-    text, kb = await home_view(cq.from_user.id, cq.from_user.full_name)
+    text, kb = await home_view(cq.from_user.id, cq.from_user.full_name, cq.from_user.username)
     await edit(cq, text, kb)
 
 
 @router.callback_query(F.data == "back_main")
 async def back_main(cq: CallbackQuery, state: FSMContext):
     await state.clear()
-    text, kb = await home_view(cq.from_user.id, cq.from_user.full_name)
+    text, kb = await home_view(cq.from_user.id, cq.from_user.full_name, cq.from_user.username)
     await edit(cq, text, kb)
     await cq.answer()
 
@@ -93,14 +101,14 @@ async def profile(cq: CallbackQuery):
     u = await users.find_one({"_id": cq.from_user.id}) or {}
     uname = f"@{esc(cq.from_user.username)}" if cq.from_user.username else "N/A"
     text = (
-        f"<b>◍ {esc(BOT_TITLE)} · Profile</b>\n"
+        f"🤖 <b>{esc(BOT_TITLE)} · Profile</b>\n"
         f"{SEP}\n"
-        f"<blockquote><b>💳 Name:</b> {esc(cq.from_user.full_name or 'User')}</blockquote>\n"
-        f"<blockquote><b>🔗 Username:</b> {uname}</blockquote>\n"
-        f"<blockquote><b>🆔 User ID:</b> <code>{cq.from_user.id}</code></blockquote>\n"
-        f"<blockquote><b>💰 Balance:</b> {fmt_curr(u.get('balance', 0))}</blockquote>\n"
+        f"<blockquote><b>👥 Name:</b> {esc(cq.from_user.full_name or 'User')}\n"
+        f"<b>🆔 User ID:</b> <code>{cq.from_user.id}</code>\n"
+        f"<b>🎯 Username:</b> {uname}\n"
+        f"<b>💳 Balance:</b> {fmt_curr(u.get('balance', 0))}</blockquote>\n"
     )
-    await edit(cq, text, KB([B("History", "history")], [B("Back", "back_main")]))
+    await edit(cq, text, KB([B("📜 History", "history")], [B("⬅️ Back", "back_main")]))
     await cq.answer()
 
 
@@ -121,6 +129,6 @@ async def history(cq: CallbackQuery):
     await edit(
         cq,
         f"📜 <b>Your last {len(rows)} orders</b>\n{SEP}\n" + "\n".join(lines),
-        KB([B("Back", "stats")]),
+        KB([B("👤 Profile", "stats"), B("🏠 Home", "back_main")]),
     )
     await cq.answer()
