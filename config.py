@@ -6,7 +6,7 @@ load_dotenv()
 
 def _get_env(*names, default=""):
     for name in names:
-        v = os.getenv(name, "").strip()
+        v = os.getenv(name, "").strip().strip("\"\'")
         if v:
             return v
     return default
