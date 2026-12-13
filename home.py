@@ -2,8 +2,8 @@ from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
-from config import BOT_TITLE, SUPPORT_LINK, CHECK_CHANNELS, JOIN_URLS, ADMIN_IDS
-from db import users, orders
+from config import BOT_TITLE, SUPPORT_LINK, ADMIN_IDS
+from db import users, orders, get_force_channels
 from utils import B, KB, esc, fmt_curr, edit, SEP, normalize_support
 
 router = Router()
@@ -18,24 +18,56 @@ def _support_label(link):
     return s
 
 
+def _public_handle(url):
+    u = str(url or "").strip()
+    if "t.me/" in u and "+" not in u and "/joinchat/" not in u:
+        part = u.split("t.me/", 1)[1].strip("/").split("?")[0]
+        if part and not part.startswith("+"):
+            return "@" + part
+    return None
+
+
 async def is_member(bot, uid):
-    """Check if user has joined all CHECK_CHANNELS. Gracefully skips if bot lacks access."""
-    if not CHECK_CHANNELS or uid in ADMIN_IDS:
+    """Check if user has joined all Force Join channels. Gracefully skips if bot lacks access."""
+    if uid in ADMIN_IDS:
         return True
-    for cid in CHECK_CHANNELS:
+    fcs = await get_force_channels()
+    if not fcs:
+        return True
+    for ch in fcs:
+        cid = ch.get("chat_id")
+        if cid is None:
+            continue
         try:
             m = await bot.get_chat_member(cid, uid)
             if m.status in ("left", "kicked"):
                 return False
         except Exception as e:
+            handle = _public_handle(ch.get("url"))
+            if handle and str(cid) != handle:
+                try:
+                    m = await bot.get_chat_member(handle, uid)
+                    if m.status in ("left", "kicked"):
+                        return False
+                    continue
+                except Exception:
+                    pass
             print(f"[force_join] check skipped for {cid}: {e}")
     return True
 
 
-def join_prompt():
+async def join_prompt():
+    fcs = await get_force_channels()
     rows = []
-    for idx, url in enumerate(JOIN_URLS, start=1):
-        rows.append([B(f"📢 Join Channel {idx}", url=url, style="primary")])
+    for idx, ch in enumerate(fcs, start=1):
+        url = (ch.get("url") or "").strip()
+        if not url:
+            handle = str(ch.get("chat_id") or "")
+            if handle.startswith("@"):
+                url = "https://t.me/" + handle[1:]
+        if url:
+            label = ch.get("title") or f"Channel {idx}"
+            rows.append([B(f"📢 Join {label[:24]}", url=url, style="primary")])
     rows.append([B("✅ Verify Joined", "verify_join", style="success")])
     text = (
         f"🔐 <b>{esc(BOT_TITLE)} — Channel Verification</b>\n"
@@ -87,7 +119,7 @@ async def home_view(uid, full_name, username=None):
 async def start(msg: Message, state: FSMContext):
     await state.clear()
     if not await is_member(msg.bot, msg.from_user.id):
-        text, kb = join_prompt()
+        text, kb = await join_prompt()
         return await msg.answer(text, reply_markup=kb, parse_mode="HTML")
     text, kb = await home_view(msg.from_user.id, msg.from_user.full_name, msg.from_user.username)
     await msg.answer(text, reply_markup=kb, parse_mode="HTML")

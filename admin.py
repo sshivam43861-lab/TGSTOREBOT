@@ -7,7 +7,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
 import asyncio
 from config import ADMIN_IDS, BOT_TITLE
-from db import get_settings, set_setting, users
+from db import get_settings, set_setting, users, get_log_channels, get_force_channels
 from notify import get_bot
 from flows import admin_credit, admin_debit
 from qc import qc, get_api_base
@@ -37,6 +37,8 @@ class Adm(StatesGroup):
     credit = State()
     debit = State()
     broadcast = State()
+    add_log = State()
+    add_fjoin = State()
 
 
 def mask(v, keep=6):
@@ -58,6 +60,7 @@ async def home(target):
         [B("🛎 Services ON/OFF", "adm:svc"), B("📈 Profit %", "adm:profit")],
         [B("🔑 API Keys", "adm:api"), B("💰 Live Balances", "adm:bal")],
         [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
+        [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
     )
     await edit(target, text, kb)
@@ -73,6 +76,7 @@ async def admin_cmd(msg: Message, state: FSMContext):
             [B("🛎 Services ON/OFF", "adm:svc"), B("📈 Profit %", "adm:profit")],
             [B("🔑 API Keys", "adm:api"), B("💰 Live Balances", "adm:bal")],
             [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
+        [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
         ),
     )
@@ -437,4 +441,206 @@ async def bc_send(msg: Message, state: FSMContext):
         status_msg,
         f"✅ <b>Broadcast Completed</b>\n• <b>Sent:</b> {sent}\n• <b>Failed:</b> {failed}",
         KB([B("⬅️ Admin Panel", "adm:home", style="primary")]),
+    )
+
+
+# ============================== logger channels ==============================
+async def render_logs(target):
+    cids = await get_log_channels()
+    lines = [f"• <code>{esc(c)}</code>" for c in cids] if cids else ["<i>No logger channels set.</i>"]
+    rows = [[B(f"🗑 Remove {c}", f"adm:lgdel:{i}", style="danger")] for i, c in enumerate(cids)]
+    rows.append([B("➕ Add Logger Channel", "adm:lgadd", style="success")])
+    rows.append([B("⬅️ Back", "adm:home", style="primary")])
+    await edit(
+        target,
+        f"🪵 <b>Logger Channels</b>\n{SEP}\n" + "\n".join(lines) +
+        "\n\n<i>Make sure the bot is Admin in each logger channel.</i>",
+        KB(*rows),
+    )
+
+
+@router.callback_query(F.data == "adm:logs", IS_ADMIN)
+async def logs_menu(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    await render_logs(cq)
+
+
+@router.callback_query(F.data.startswith("adm:lgdel:"), IS_ADMIN)
+async def logs_del(cq: CallbackQuery):
+    idx = int(cq.data.split(":")[2])
+    cids = await get_log_channels()
+    if 0 <= idx < len(cids):
+        removed = cids.pop(idx)
+        await set_setting(log_channels=cids)
+        await cq.answer(f"Removed {removed}")
+    else:
+        await cq.answer()
+    await render_logs(cq)
+
+
+@router.callback_query(F.data == "adm:lgadd", IS_ADMIN)
+async def logs_add_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.add_log)
+    await edit(
+        cq,
+        f"➕ <b>Add Logger Channel</b>\n{SEP}\n"
+        "Send any of these:\n"
+        "• Channel ID (example: <code>-1001234567890</code>)\n"
+        "• Public channel username or link (example: <code>@mylogs</code> or <code>https://t.me/mylogs</code>)\n"
+        "• Or <b>forward</b> a message from that channel.",
+        KB([B("❌ Cancel", "adm:logs", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.add_log), IS_ADMIN)
+async def logs_add_save(msg: Message, state: FSMContext):
+    if msg.text and msg.text.startswith("/"):
+        return
+    cid = None
+    if getattr(msg, "forward_from_chat", None):
+        cid = msg.forward_from_chat.id
+    elif msg.text:
+        raw = msg.text.strip()
+        if "t.me/" in raw:
+            raw = "@" + raw.split("t.me/", 1)[1].strip("/").split("?")[0]
+        if raw.lstrip("-").isdigit():
+            cid = int(raw)
+        elif raw.startswith("@"):
+            try:
+                chat = await (get_bot() or msg.bot).get_chat(raw)
+                cid = chat.id
+            except Exception as e:
+                return await msg.answer(f"❌ Could not find channel <code>{esc(raw)}</code>: {esc(e)}", parse_mode="HTML")
+    if cid is None:
+        return await msg.answer("❌ Send a valid channel ID (e.g. <code>-100...</code>), <code>@username</code>, or forward a channel message.", parse_mode="HTML")
+    cids = await get_log_channels()
+    if cid not in cids:
+        cids.append(cid)
+        await set_setting(log_channels=cids)
+    await state.clear()
+    await msg.answer(
+        f"✅ Logger channel <code>{cid}</code> added.",
+        parse_mode="HTML",
+        reply_markup=KB([B("🪵 Logger Channels", "adm:logs", style="primary")]),
+    )
+
+
+# ============================== force join channels ==============================
+async def render_fjoin(target):
+    fcs = await get_force_channels()
+    lines = []
+    rows = []
+    for i, ch in enumerate(fcs):
+        title = ch.get("title") or ch.get("url") or ch.get("chat_id")
+        cid = ch.get("chat_id")
+        url = ch.get("url") or "-"
+        lines.append(f"• <b>{esc(title)}</b> (<code>{esc(cid)}</code>)\n  {esc(url)}")
+        rows.append([B(f"🗑 Remove {str(title)[:20]}", f"adm:fjdel:{i}", style="danger")])
+    if not lines:
+        lines = ["<i>No force join channels set.</i>"]
+    rows.append([B("➕ Add Force Channel", "adm:fjadd", style="success")])
+    rows.append([B("⬅️ Back", "adm:home", style="primary")])
+    await edit(
+        target,
+        f"🔐 <b>Force Join Channels</b>\n{SEP}\n" + "\n".join(lines) +
+        "\n\n<i>Make sure the bot is Admin in each force join channel.</i>",
+        KB(*rows),
+    )
+
+
+@router.callback_query(F.data == "adm:fjoin", IS_ADMIN)
+async def fjoin_menu(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    await render_fjoin(cq)
+
+
+@router.callback_query(F.data.startswith("adm:fjdel:"), IS_ADMIN)
+async def fjoin_del(cq: CallbackQuery):
+    idx = int(cq.data.split(":")[2])
+    fcs = await get_force_channels()
+    if 0 <= idx < len(fcs):
+        removed = fcs.pop(idx)
+        await set_setting(force_channels=fcs)
+        await cq.answer(f"Removed {removed.get('title') or removed.get('chat_id')}")
+    else:
+        await cq.answer()
+    await render_fjoin(cq)
+
+
+@router.callback_query(F.data == "adm:fjadd", IS_ADMIN)
+async def fjoin_add_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.add_fjoin)
+    await edit(
+        cq,
+        f"➕ <b>Add Force Join Channel</b>\n{SEP}\n"
+        "Send any of these:\n"
+        "• Public link or username: <code>https://t.me/RADHEBHAI_OP</code> or <code>@RADHEBHAI_OP</code>\n"
+        "• Private channel ID + invite link: <code>-1001234567890 https://t.me/+xxxx</code>\n"
+        "• Channel ID alone (bot must be admin with invite permission): <code>-1001234567890</code>",
+        KB([B("❌ Cancel", "adm:fjoin", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.add_fjoin), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def fjoin_add_save(msg: Message, state: FSMContext):
+    parts = msg.text.strip().split()
+    cid, url, title = None, "", ""
+    bot = get_bot() or msg.bot
+
+    if len(parts) >= 2 and parts[0].lstrip("-").isdigit():
+        cid = int(parts[0])
+        url = parts[1].strip()
+    else:
+        raw = parts[0].strip()
+        if raw.lstrip("-").isdigit():
+            cid = int(raw)
+        elif "t.me/" in raw:
+            url = raw if raw.startswith("http") else "https://" + raw
+            if "+" not in raw and "/joinchat/" not in raw:
+                handle = "@" + raw.split("t.me/", 1)[1].strip("/").split("?")[0]
+                cid = handle
+                title = handle.lstrip("@")
+        elif raw.startswith("@"):
+            cid = raw
+            url = "https://t.me/" + raw[1:]
+            title = raw[1:]
+
+    if cid is None:
+        return await msg.answer(
+            "❌ Send <code>https://t.me/username</code>, <code>@username</code>, or <code>-100... https://t.me/...</code>.",
+            parse_mode="HTML",
+        )
+
+    try:
+        chat = await bot.get_chat(cid)
+        cid = chat.id
+        title = chat.title or chat.username or title or str(cid)
+        if not url:
+            if chat.username:
+                url = f"https://t.me/{chat.username}"
+            elif getattr(chat, "invite_link", None):
+                url = chat.invite_link
+    except Exception:
+        if not title:
+            title = url.split("t.me/", 1)[1].strip("/") if "t.me/" in url else str(cid)
+
+    if not url:
+        return await msg.answer(
+            "❌ Could not auto-detect invite link. Send: <code>-100... https://t.me/...</code>",
+            parse_mode="HTML",
+        )
+
+    fcs = await get_force_channels()
+    fcs = [c for c in fcs if str(c.get("chat_id")) != str(cid) and (not url or c.get("url") != url)]
+    fcs.append({"chat_id": cid, "url": url, "title": title})
+    await set_setting(force_channels=fcs)
+    await state.clear()
+    await msg.answer(
+        f"✅ Force Join channel added: <b>{esc(title)}</b> (<code>{esc(cid)}</code>)",
+        parse_mode="HTML",
+        reply_markup=KB([B("🔐 Force Join", "adm:fjoin", style="primary")]),
     )

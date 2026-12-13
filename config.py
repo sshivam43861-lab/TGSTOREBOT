@@ -48,10 +48,10 @@ QC_API_BASE = _get_env("QC_API_BASE", "QC_API_URL").rstrip("/")
 BOT_TITLE = _get_env("BOT_TITLE", default="TG_X_STOREZBOT")
 SUPPORT_LINK = _get_env("SUPPORT_LINK", default="https://t.me/RADHEBHAI_OP")
 
-# Logging channels
+# Logging channels (RADHEBHAI_OP is force-join, not logger)
 LOG_CHANNELS = []
 for _cid in (
-    _get_env("LOG_CHANNEL_ID", default="-1005814376664"),
+    _get_env("LOG_CHANNEL_ID", default=""),
     _get_env("LOG_CHANNEL_ID_2", default="-1005814734952"),
 ):
     LOG_CHANNELS.extend(x for x in _parse_int_list(_cid) if x not in LOG_CHANNELS)

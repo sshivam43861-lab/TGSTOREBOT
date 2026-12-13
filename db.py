@@ -13,7 +13,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import DuplicateKeyError
 
-from config import DATABASE_URL, DB_NAME, UPI_ID, QC_API_BASE, SQLITE_PATH
+from config import DATABASE_URL, DB_NAME, UPI_ID, QC_API_BASE, SQLITE_PATH, LOG_CHANNELS, CHECK_CHANNELS, JOIN_URLS
 import notify
 
 
@@ -409,6 +409,20 @@ tasks = _CollectionProxy("s3_tasks")           # running OTP orders (Server 3 + 
 smm_orders = _CollectionProxy("smm_orders")
 settings_col = _CollectionProxy("settings")
 
+def _default_force_channels():
+    out = []
+    for idx, url in enumerate(JOIN_URLS):
+        cid = CHECK_CHANNELS[idx] if idx < len(CHECK_CHANNELS) else None
+        if cid is None and "t.me/" in url and "+" not in url:
+            cid = "@" + url.split("t.me/", 1)[1].strip("/").split("?")[0]
+        title = url.split("t.me/", 1)[1].strip("/") if "t.me/" in url else f"Channel {idx + 1}"
+        if cid is not None:
+            out.append({"chat_id": cid, "url": url, "title": title})
+    for idx in range(len(JOIN_URLS), len(CHECK_CHANNELS)):
+        out.append({"chat_id": CHECK_CHANNELS[idx], "url": "", "title": str(CHECK_CHANNELS[idx])})
+    return out
+
+
 DEFAULTS = {
     "services": {"tg": True, "wa": True, "otp": True, "smm": True},
     "api_keys": {"s2": "", "s3": "", "smm": ""},
@@ -422,6 +436,8 @@ DEFAULTS = {
     "UTR_API_PASS": "",
     "MANUAL_UPI_ID": UPI_ID,
     "MANUAL_QR_FILE_ID": None,
+    "log_channels": list(LOG_CHANNELS),
+    "force_channels": _default_force_channels(),
 }
 
 _cache = {"t": 0.0, "v": None}
@@ -497,6 +513,14 @@ async def service_on(key):
 
 async def profit_pct(server):
     return float((await get_settings())["profit"].get(server, 0.0) or 0.0)
+
+
+async def get_log_channels():
+    return list((await get_settings()).get("log_channels") or [])
+
+
+async def get_force_channels():
+    return list((await get_settings()).get("force_channels") or [])
 
 
 # ---------- wallet (atomic) ----------

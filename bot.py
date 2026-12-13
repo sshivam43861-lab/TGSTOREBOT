@@ -13,8 +13,8 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Message, CallbackQuery
 
-from config import BOT_TOKEN, BOT_TITLE, ADMIN_IDS, PORT, CHECK_CHANNELS
-from db import users, init_indexes, get_settings, utcnow
+from config import BOT_TOKEN, BOT_TITLE, ADMIN_IDS, PORT
+from db import users, init_indexes, get_settings, get_force_channels, utcnow
 import notify
 import qc
 import admin
@@ -56,11 +56,11 @@ class UserMiddleware(BaseMiddleware):
             elif doc.get("username") != u.username:
                 await users.update_one({"_id": u.id}, {"$set": {"username": u.username, "name": u.full_name}})
 
-            if CHECK_CHANNELS and u.id not in ADMIN_IDS:
+            if u.id not in ADMIN_IDS and await get_force_channels():
                 if isinstance(event, CallbackQuery) and event.data == "verify_join":
                     return await handler(event, data)
                 if not await home.is_member(data["bot"], u.id):
-                    text, kb = home.join_prompt()
+                    text, kb = await home.join_prompt()
                     if isinstance(event, CallbackQuery):
                         await event.answer("❌ Please join our channels first!", show_alert=True)
                         try:

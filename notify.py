@@ -1,6 +1,6 @@
 """Admin alerts and channel logging."""
 import time
-from config import ADMIN_IDS, LOG_CHANNELS
+from config import ADMIN_IDS
 
 _bot = None
 _sent = {}
@@ -32,10 +32,14 @@ async def alert_admins(text, key=None, every=600):
 
 
 async def log_event(text):
-    """Send activity logs to configured LOG_CHANNEL_ID / LOG_CHANNEL_ID_2."""
-    if _bot is None or not LOG_CHANNELS:
+    """Send activity logs to configured logger channels (manageable in /admin)."""
+    if _bot is None:
         return
-    for cid in LOG_CHANNELS:
+    from db import get_log_channels
+    cids = await get_log_channels()
+    if not cids:
+        return
+    for cid in cids:
         try:
             await _bot.send_message(cid, text, parse_mode="HTML", disable_web_page_preview=True)
         except Exception as e:
