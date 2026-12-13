@@ -62,10 +62,10 @@ async def menu_view():
     manual = s["manual_upi_active"] and (s["MANUAL_UPI_ID"] or s["MANUAL_QR_FILE_ID"])
     rows = []
     if auto:
-        rows.append([B("UPI (Auto)", "rc:auto")])
+        rows.append([B("⚡ Auto UPI (Instant)", "rc:auto", style="success")])
     if manual:
-        rows.append([B("UPI (Manual)", "rc:manual")])
-    rows.append([B("Back", "back_main")])
+        rows.append([B("💳 Manual UPI", "rc:manual", style="primary")])
+    rows.append([B("⬅️ Main Menu", "back_main", style="primary")])
     if not (auto or manual):
         return "⚠️ <b>Recharge is currently unavailable.</b>\n<i>Please try again later.</i>", KB(*rows)
     return f"💳 <b>Recharge Wallet</b>\n{SEP}\n<i>Select a payment method:</i>", KB(*rows)
@@ -87,7 +87,7 @@ async def auto_start(cq: CallbackQuery, state: FSMContext):
     await _replace(
         cq,
         f"💰 <b>Enter the amount to add</b>\n<i>Minimum ₹{MIN_AUTO_UPI} · Maximum ₹{MAX_AUTO_UPI:,}</i>",
-        KB([B("Back", "recharge")]),
+        KB([B("⬅️ Back", "recharge", style="primary")]),
     )
 
 
@@ -108,7 +108,7 @@ async def auto_amount(msg: Message, state: FSMContext):
         make_qr(s["AUTO_UPI_ID"], amt),
         caption=cap,
         parse_mode="HTML",
-        reply_markup=KB([B("✅ I've Paid", "rc:paid")], [B("Cancel", "recharge")]),
+        reply_markup=KB([B("✅ I've Paid", "rc:paid", style="success")], [B("❌ Cancel", "recharge", style="danger")]),
     )
 
 
@@ -122,7 +122,7 @@ async def ask_utr(cq: CallbackQuery, state: FSMContext):
     await _replace(
         cq,
         "🧾 <b>Send your 12-digit UTR</b> (or the FMP… transaction ID) of the payment you just made.",
-        KB([B("Cancel", "recharge")]),
+        KB([B("❌ Cancel", "recharge", style="danger")]),
     )
 
 
@@ -131,7 +131,7 @@ def _not_found_kb():
     sup = normalize_support(SUPPORT_LINK)
     if sup:
         rows.append([B("Contact Support", url=sup)])
-    rows.append([B("Back", "recharge")])
+    rows.append([B("⬅️ Back", "recharge", style="primary")])
     return KB(*rows)
 
 
@@ -149,7 +149,7 @@ async def got_utr(msg: Message, state: FSMContext):
         return await msg.answer(
             "❌ <b>This UTR was already used.</b>",
             parse_mode="HTML",
-            reply_markup=KB([B("Back", "recharge")]),
+            reply_markup=KB([B("⬅️ Back", "recharge", style="primary")]),
         )
     wait = await msg.answer("🔎 <i>Verifying your payment… this can take up to a minute.</i>", parse_mode="HTML")
     status, res = "notfound", None
@@ -172,11 +172,11 @@ async def got_utr(msg: Message, state: FSMContext):
             return await edit(
                 wait,
                 f"✅ <b>Payment received!</b>\n{SEP}\n<b>Added:</b> {fmt_curr(amt)}\n<b>New balance:</b> {fmt_curr(bal)}",
-                KB([B("🏠 Home", "back_main")]),
+                KB([B("🏠 Main Menu", "back_main", style="primary")]),
             )
         if r == "claimed":
             await state.clear()
-            return await edit(wait, "❌ <b>This payment was already credited.</b>", KB([B("Back", "recharge")]))
+            return await edit(wait, "❌ <b>This payment was already credited.</b>", KB([B("⬅️ Back", "recharge", style="primary")]))
         return await edit(wait, "⚠️ <b>Something went wrong while crediting.</b> Please contact support.", _not_found_kb())
     await state.update_data(utr=utr)
     await edit(
@@ -197,7 +197,7 @@ async def already_paid(cq: CallbackQuery, state: FSMContext):
     await _replace(
         cq,
         "📸 <b>Send a screenshot of your payment</b> (showing the UTR and amount).\n<i>An admin will verify it.</i>",
-        KB([B("Cancel", "recharge")]),
+        KB([B("❌ Cancel", "recharge", style="danger")]),
     )
 
 
@@ -211,7 +211,7 @@ async def manual_start(cq: CallbackQuery, state: FSMContext):
         + (f"<blockquote>Pay to UPI ID:\n<code>{esc(s['MANUAL_UPI_ID'])}</code></blockquote>\n" if s["MANUAL_UPI_ID"] else "")
         + "After paying, press <b>Deposit Done</b> and send the amount + screenshot."
     )
-    kb = KB([B("✅ Deposit Done", "rc:mdone")], [B("Back", "recharge")])
+    kb = KB([B("✅ Deposit Done", "rc:mdone", style="success")], [B("⬅️ Back", "recharge", style="primary")])
     await _replace(cq, cap, kb, photo=s["MANUAL_QR_FILE_ID"] or None)
 
 
@@ -219,7 +219,7 @@ async def manual_start(cq: CallbackQuery, state: FSMContext):
 async def manual_done(cq: CallbackQuery, state: FSMContext):
     await cq.answer()
     await state.set_state(RC.manual_amount)
-    await _replace(cq, "💰 <b>Enter the amount you paid</b> (numbers only, e.g. 200)", KB([B("Cancel", "recharge")]))
+    await _replace(cq, "💰 <b>Enter the amount you paid</b> (numbers only, e.g. 200)", KB([B("❌ Cancel", "recharge", style="danger")]))
 
 
 @router.message(StateFilter(RC.manual_amount), F.text, ~F.text.startswith("/"))
@@ -259,7 +259,7 @@ async def _submit(msg: Message, state: FSMContext, method):
         f"<b>User:</b> {esc(msg.from_user.full_name)} (<code>{msg.from_user.id}</code>)\n"
         f"<b>Amount:</b> {fmt_curr(amt)}\n" + (f"<b>UTR:</b> <code>{esc(utr)}</code>\n" if utr else "")
     )
-    kb = KB([B("✅ Approve", f"rc:ok:{tid}"), B("❌ Decline", f"rc:no:{tid}")])
+    kb = KB([B("✅ Approve", f"rc:ok:{tid}", style="success"), B("❌ Decline", f"rc:no:{tid}", style="danger")])
     for a in ADMIN_IDS:
         try:
             await get_bot().send_photo(a, photo, caption=cap, parse_mode="HTML", reply_markup=kb)
@@ -268,7 +268,7 @@ async def _submit(msg: Message, state: FSMContext, method):
     await msg.answer(
         "✅ <b>Request submitted.</b>\nAn admin will verify your payment shortly. You will be notified.",
         parse_mode="HTML",
-        reply_markup=KB([B("🏠 Home", "back_main")]),
+        reply_markup=KB([B("🏠 Main Menu", "back_main", style="primary")]),
     )
 
 

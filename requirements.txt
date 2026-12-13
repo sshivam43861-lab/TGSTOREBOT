@@ -1,4 +1,4 @@
-aiogram>=3.13,<4.0
+aiogram>=3.25,<4.0
 motor>=3.6,<3.8
 pymongo>=4.9,<4.11
 aiohttp>=3.9

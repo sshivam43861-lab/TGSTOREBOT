@@ -9,6 +9,15 @@ from utils import B, KB, esc, fmt_curr, edit, SEP, normalize_support
 router = Router()
 
 
+def _support_label(link):
+    s = (link or "").strip()
+    if s.startswith(("https://t.me/", "http://t.me/")):
+        return "@" + s.split("t.me/", 1)[1].strip("/")
+    if s.startswith("@"):
+        return s
+    return s
+
+
 async def is_member(bot, uid):
     """Check if user has joined all CHECK_CHANNELS. Gracefully skips if bot lacks access."""
     if not CHECK_CHANNELS or uid in ADMIN_IDS:
@@ -42,29 +51,35 @@ async def home_view(uid, full_name, username=None):
     uname_val = username if username is not None else u.get("username")
     uname = f"@{esc(uname_val)}" if uname_val else "N/A"
     mention = f"<a href='tg://user?id={uid}'>{esc(full_name or u.get('name') or 'User')}</a>"
-    text = (
-        f"🤖 <b>{esc(BOT_TITLE)}</b>\n\n"
-        f"👥 <b>Name:</b> {mention}\n"
-        f"🆔 <b>User ID:</b> <code>{uid}</code>\n"
-        f"🎯 <b>Username:</b> {uname}\n"
-        f"💳 <b>Balance:</b> {fmt_curr(u.get('balance', 0))}\n"
-        f"{SEP}"
-    )
-    rows = [
-        [B("📱 Buy Telegram", "buy"), B("💬 Buy WhatsApp", "wp_terms")],
-        [B("⚡ All Apps OTP Panel", "s3_user_root", style="success")],
-        [B("🚀 SMM-Panel", "feature_smm_external")],
-        [B("📜 Order History", "history", style="success")],
-        [B("💸 Recharge", "recharge"), B("👤 Profile", "stats")],
-    ]
-    bottom = []
     sup = normalize_support(SUPPORT_LINK)
+    sup_txt = _support_label(SUPPORT_LINK)
+
+    text = (
+        f"🤖 <b>{esc(BOT_TITLE)}</b>\n"
+        f"👋 <b>Main Menu</b>\n"
+        f"{SEP}\n"
+        f"👤 <b>User:</b> {mention} ({uname})\n"
+        f"💰 <b>INR Balance:</b> {fmt_curr(u.get('balance', 0))}\n"
+        + (f"👨‍💻 <b>Support:</b> {esc(sup_txt)}\n" if sup_txt else "")
+        + f"{SEP}"
+    )
+
+    rows = [
+        [B("🛒 Buy Telegram Account", "buy", style="success")],
+        [
+            B("💳 Deposit Money (UPI)", "recharge", style="success"),
+            B("⚡ All Apps & SMM", "more_services", style="primary"),
+        ],
+    ]
+    row3 = [B("👤 Profile", "stats", style="primary")]
     if sup:
-        bottom.append(B("💬 Support", url=sup))
+        row3.append(B("👨‍💻 Support", url=sup, style="primary"))
+    else:
+        row3.append(B("📜 Order History", "history", style="primary"))
+    rows.append(row3)
+
     if uid in ADMIN_IDS:
-        bottom.append(B("⚙️ Settings", "adm:home", style="danger"))
-    if bottom:
-        rows.append(bottom)
+        rows.append([B("⚙️ Admin Panel", "adm:home", style="danger")])
     return text, KB(*rows)
 
 
@@ -96,19 +111,48 @@ async def back_main(cq: CallbackQuery, state: FSMContext):
     await cq.answer()
 
 
+@router.callback_query(F.data == "more_services")
+async def more_services(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    text = (
+        f"⚡ <b>{esc(BOT_TITLE)} — More Services</b>\n"
+        f"{SEP}\n"
+        "<blockquote>Select a service below:</blockquote>"
+    )
+    kb = KB(
+        [B("💬 Buy WhatsApp Account", "wp_terms", style="success")],
+        [B("🔥 All Apps OTP Panel", "s3_user_root", style="primary")],
+        [B("🚀 Social Media (SMM)", "feature_smm_external", style="primary")],
+        [B("📜 Order History", "history", style="success")],
+        [B("⬅️ Back to Main Menu", "back_main", style="primary")],
+    )
+    await edit(cq, text, kb)
+    await cq.answer()
+
+
 @router.callback_query(F.data == "stats")
 async def profile(cq: CallbackQuery):
     u = await users.find_one({"_id": cq.from_user.id}) or {}
     uname = f"@{esc(cq.from_user.username)}" if cq.from_user.username else "N/A"
+    sup = normalize_support(SUPPORT_LINK)
+    sup_txt = _support_label(SUPPORT_LINK)
     text = (
         f"🤖 <b>{esc(BOT_TITLE)} · Profile</b>\n"
         f"{SEP}\n"
-        f"<blockquote><b>👥 Name:</b> {esc(cq.from_user.full_name or 'User')}\n"
+        f"<blockquote><b>👤 Name:</b> {esc(cq.from_user.full_name or 'User')}\n"
         f"<b>🆔 User ID:</b> <code>{cq.from_user.id}</code>\n"
         f"<b>🎯 Username:</b> {uname}\n"
-        f"<b>💳 Balance:</b> {fmt_curr(u.get('balance', 0))}</blockquote>\n"
+        f"<b>💰 INR Balance:</b> {fmt_curr(u.get('balance', 0))}"
+        + (f"\n<b>👨‍💻 Support:</b> {esc(sup_txt)}" if sup_txt else "")
+        + "</blockquote>\n"
     )
-    await edit(cq, text, KB([B("📜 History", "history")], [B("⬅️ Back", "back_main")]))
+    rows = [
+        [B("📜 Order History", "history", style="success"), B("💳 Deposit (UPI)", "recharge", style="success")],
+    ]
+    if sup:
+        rows.append([B("👨‍💻 Contact Support", url=sup, style="primary")])
+    rows.append([B("⬅️ Back to Main Menu", "back_main", style="primary")])
+    await edit(cq, text, KB(*rows))
     await cq.answer()
 
 
@@ -129,6 +173,6 @@ async def history(cq: CallbackQuery):
     await edit(
         cq,
         f"📜 <b>Your last {len(rows)} orders</b>\n{SEP}\n" + "\n".join(lines),
-        KB([B("👤 Profile", "stats"), B("🏠 Home", "back_main")]),
+        KB([B("👤 Profile", "stats", style="primary"), B("🏠 Main Menu", "back_main", style="primary")]),
     )
     await cq.answer()

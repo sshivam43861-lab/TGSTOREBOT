@@ -25,10 +25,10 @@ async def build_menu(page=0, query=None):
     if rows is None:
         return (
             "❌ <b>Service is temporarily unavailable.</b>\n<i>Please try again later.</i>",
-            KB([B("Home", "back_main")]),
+            KB([B("🏠 Main Menu", "back_main", style="primary")]),
         )
     if not rows:
-        return "❌ <b>No countries available right now.</b>", KB([B("Home", "back_main")])
+        return "❌ <b>No countries available right now.</b>", KB([B("🏠 Main Menu", "back_main", style="primary")])
     if query:
         q = query.lower().strip()
         rows = [
@@ -40,7 +40,7 @@ async def build_menu(page=0, query=None):
         if not rows:
             return (
                 f"❌ <b>No countries found for:</b> <code>{esc(query)}</code>",
-                KB([B("Search", "s2:search")], [B("Back", "s2:page:0")]),
+                KB([B("🔎 Search Country", "s2:search", style="primary")], [B("⬅️ Back to Countries", "s2:page:0", style="primary")]),
             )
     pages = (len(rows) - 1) // PER_PAGE + 1
     page = max(0, min(page, pages - 1))
@@ -53,8 +53,8 @@ async def build_menu(page=0, query=None):
     if pages > 1 and not query:
         nums = [B(f"[{p + 1}]" if p == page else str(p + 1), f"s2:page:{p}") for p in range(pages)]
         kb_rows += chunk(nums, 8)
-    kb_rows.append([B("Search", "s2:search")])
-    kb_rows.append([B("Home", "back_main")])
+    kb_rows.append([B("🔎 Search Country", "s2:search", style="primary")])
+    kb_rows.append([B("🏠 Main Menu", "back_main", style="primary")])
     head = (f"<b>🔍 Search Results for:</b> <code>{esc(query)}</code>" if query else f"<b>{TITLE}</b>")
     text = (
         f"{head}\n{LINE}\n<b>📄 Page:</b> {page + 1}/{pages}\n{LINE}\n"
@@ -103,7 +103,7 @@ async def search_prompt(cq: CallbackQuery, state: FSMContext):
         f"<b>🔍 Search Countries</b>\n{LINE}\n"
         "<i>Send country code (e.g. <code>US</code>, <code>IN</code>) or country name/flag.</i>\n"
         "<i>Example: <code>🇮🇳</code> or <code>India</code> or <code>IN</code></i>",
-        KB([B("Back", "s2:page:0")]),
+        KB([B("⬅️ Back to Countries", "s2:page:0", style="primary")]),
     )
     await state.set_state(TGState.waiting_search)
 
@@ -137,16 +137,16 @@ async def country(cq: CallbackQuery):
     )
     if bal < price:
         text += f"\n❌ <b>Insufficient Balance!</b>\n<i>Shortage: {fmt_curr(price - bal)}</i>"
-        kb = KB([B("Recharge •", "recharge")], [B("Back •", "s2:page:0")], [B("Home •", "back_main")])
+        kb = KB([B("💳 Deposit Money (UPI)", "recharge", style="success")], [B("⬅️ Back to Countries", "s2:page:0", style="primary")], [B("🏠 Main Menu", "back_main", style="primary")])
     elif qty < 1:
         text += "\n⚠️ <b>Out of Stock!</b>"
-        kb = KB([B("Back •", "s2:page:0")], [B("Home •", "back_main")])
+        kb = KB([B("⬅️ Back to Countries", "s2:page:0", style="primary")], [B("🏠 Main Menu", "back_main", style="primary")])
     else:
         text += "\n✅ <b>Ready to purchase?</b>"
         kb = KB(
-            [B(f"🛒 Buy for {fmt_short(price)}", f"s2:confirm:{code}:{price:.2f}")],
-            [B("Back", "s2:page:0")],
-            [B("Home", "back_main")],
+            [B(f"🛒 Buy for {fmt_short(price)}", f"s2:confirm:{code}:{price:.2f}", style="success")],
+            [B("⬅️ Back to Countries", "s2:page:0", style="primary")],
+            [B("🏠 Main Menu", "back_main", style="primary")],
         )
     await edit(cq, text, kb)
 
@@ -182,7 +182,7 @@ async def confirm(cq: CallbackQuery):
         return await edit(
             cq,
             text,
-            KB([B("📩 Get OTP", f"s2:otp:{o['api_order_id']}"), B("📋 Copy Number", copy=o["number"])]),
+            KB([B("📩 Get OTP", f"s2:otp:{o['api_order_id']}", style="success"), B("📋 Copy Number", copy=o["number"])]),
         )
     if k == "price":
         await cq.message.answer(f"ℹ️ Price changed to <b>{fmt_short(r['price'])}</b>. Please confirm again.", parse_mode="HTML")
@@ -191,7 +191,7 @@ async def confirm(cq: CallbackQuery):
         return await edit(
             cq,
             f"❌ <b>Insufficient Balance!</b>\n<i>Shortage: {fmt_curr(r['need'])}</i>",
-            KB([B("Recharge •", "recharge")], [B("Back •", "s2:page:0")]),
+            KB([B("💳 Deposit Money (UPI)", "recharge", style="success")], [B("⬅️ Back to Countries", "s2:page:0", style="primary")]),
         )
     await edit(cq, f"❌ <b>Purchase Failed</b>\n{r['text']}", back)
 

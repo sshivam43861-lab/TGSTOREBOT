@@ -5,8 +5,10 @@ from aiogram.filters import Command, CommandObject, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
+import asyncio
 from config import ADMIN_IDS, BOT_TITLE
 from db import get_settings, set_setting, users
+from notify import get_bot
 from flows import admin_credit, admin_debit
 from qc import qc, get_api_base
 from utils import B, KB, esc, fmt_curr, edit, SEP
@@ -34,6 +36,7 @@ class Adm(StatesGroup):
     value = State()
     credit = State()
     debit = State()
+    broadcast = State()
 
 
 def mask(v, keep=6):
@@ -54,7 +57,8 @@ async def home(target):
     kb = KB(
         [B("🛎 Services ON/OFF", "adm:svc"), B("📈 Profit %", "adm:profit")],
         [B("🔑 API Keys", "adm:api"), B("💰 Live Balances", "adm:bal")],
-        [B("💳 Payments", "adm:pay")],
+        [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
+        [B("⬅️ Main Menu", "back_main", style="primary")],
     )
     await edit(target, text, kb)
 
@@ -68,7 +72,8 @@ async def admin_cmd(msg: Message, state: FSMContext):
         reply_markup=KB(
             [B("🛎 Services ON/OFF", "adm:svc"), B("📈 Profit %", "adm:profit")],
             [B("🔑 API Keys", "adm:api"), B("💰 Live Balances", "adm:bal")],
-            [B("💳 Payments", "adm:pay")],
+            [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
+        [B("⬅️ Main Menu", "back_main", style="primary")],
         ),
     )
 
@@ -84,7 +89,7 @@ async def home_cb(cq: CallbackQuery, state: FSMContext):
 async def render_services(cq):
     s = await get_settings()
     rows = [[B(f"{'✅' if s['services'].get(k, True) else '❌'} {n}", f"adm:tog:{k}")] for k, n in SERVICES]
-    rows.append([B("⬅️ Back", "adm:home")])
+    rows.append([B("⬅️ Back", "adm:home", style="primary")])
     await edit(cq, f"🛎 <b>Services</b>\n{SEP}\n<i>Tap to switch a service ON / OFF for your users.</i>", KB(*rows))
 
 
@@ -111,7 +116,7 @@ async def render_profit(cq):
     s = await get_settings()
     lines = [f"• <b>{n}</b> ({d}): <b>{float(s['profit'].get(k, 0)):g}%</b>" for k, n, d in APIS]
     rows = [[B(f"✏️ {n} profit %", f"adm:pset:{k}")] for k, n, d in APIS]
-    rows.append([B("⬅️ Back", "adm:home")])
+    rows.append([B("⬅️ Back", "adm:home", style="primary")])
     await edit(
         cq,
         f"📈 <b>Profit %</b>\n{SEP}\n" + "\n".join(lines) +
@@ -168,7 +173,7 @@ async def render_api(cq):
     lines.extend(f"• <b>{n}</b> ({d})\n   <code>{esc(mask(s['api_keys'].get(k)))}</code>" for k, n, d in APIS)
     rows = [[B("🌐 Set API Base URL", "adm:apibase")]]
     rows.extend([B(f"✏️ Change {n} key", f"adm:kset:{k}")] for k, n, d in APIS)
-    rows.append([B("⬅️ Back", "adm:home")])
+    rows.append([B("⬅️ Back", "adm:home", style="primary")])
     await edit(
         cq,
         f"🔑 <b>Reseller API Keys</b>\n{SEP}\n" + "\n".join(lines),
@@ -263,7 +268,7 @@ async def balances(cq: CallbackQuery):
         cq,
         f"💰 <b>Live API Balances</b>\n{SEP}\n" + "\n".join(lines) +
         "\n\n<i>This is your reseller API wallet balance.</i>",
-        KB([B("🔄 Refresh", "adm:bal")], [B("⬅️ Back", "adm:home")]),
+        KB([B("🔄 Refresh", "adm:bal")], [B("⬅️ Back", "adm:home", style="primary")]),
     )
 
 
@@ -287,7 +292,7 @@ async def render_pay(cq):
         [B("Auto UPI ID", "adm:fset:AUTO_UPI_ID"), B("UTR API URL", "adm:fset:UTR_API_URL")],
         [B("UTR Mail", "adm:fset:UTR_API_MAIL"), B("UTR App Pass", "adm:fset:UTR_API_PASS")],
         [B("Manual UPI ID", "adm:fset:MANUAL_UPI_ID"), B("Manual QR", "adm:fset:MANUAL_QR_FILE_ID")],
-        [B("⬅️ Back", "adm:home")],
+        [B("⬅️ Back", "adm:home", style="primary")],
     )
     await edit(cq, text, kb)
 
@@ -399,3 +404,37 @@ async def credit_state(msg: Message, state: FSMContext):
 async def debit_state(msg: Message, state: FSMContext):
     await state.clear()
     await _apply(msg, msg.text, False)
+
+
+# ============================== broadcast ==============================
+@router.callback_query(F.data == "adm:bc", IS_ADMIN)
+async def bc_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.broadcast)
+    await edit(
+        cq,
+        f"📢 <b>Broadcast to All Users</b>\n{SEP}\n"
+        "Send the announcement message you want to deliver to every bot user (e.g. stock update or price drop).",
+        KB([B("❌ Cancel", "adm:home", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.broadcast), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def bc_send(msg: Message, state: FSMContext):
+    await state.clear()
+    status_msg = await msg.answer("📢 <i>Sending broadcast...</i>", parse_mode="HTML")
+    bot = get_bot() or msg.bot
+    sent, failed = 0, 0
+    cursor = users.find({}, {"_id": 1})
+    async for u in cursor:
+        try:
+            await bot.send_message(u["_id"], msg.text, parse_mode=None)
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)
+    await edit(
+        status_msg,
+        f"✅ <b>Broadcast Completed</b>\n• <b>Sent:</b> {sent}\n• <b>Failed:</b> {failed}",
+        KB([B("⬅️ Admin Panel", "adm:home", style="primary")]),
+    )
