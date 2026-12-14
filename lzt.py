@@ -84,7 +84,7 @@ async def request(method, path, params=None, json=None, timeout=35, token=None, 
     url = (base_url or cfg_url or "https://prod-api.lzt.market").rstrip("/")
     tok = (token if token is not None else cfg_tok).strip()
     if not tok:
-        return 0, {"errors": ["LSZ Market token is not configured"]}
+        return 0, {"errors": ["Server 2 is not configured"]}
     headers = {
         "Authorization": f"Bearer {tok}",
         "Accept": "application/json",
@@ -107,12 +107,12 @@ async def request(method, path, params=None, json=None, timeout=35, token=None, 
                 data = {"data": data}
             return r.status, data
     except asyncio.TimeoutError:
-        return 0, {"errors": ["LSZ Market API timed out"]}
+        return 0, {"errors": ["Server 2 timed out. Please try again."]}
     except Exception as e:
-        return 0, {"errors": [f"Cannot reach LSZ Market: {e!r}"]}
+        return 0, {"errors": ["Server 2 is temporarily busy. Please try again."]}
 
 
-def _err_msg(data, default="LSZ Market request failed"):
+def _err_msg(data, default="Server 2 request failed"):
     if not isinstance(data, dict):
         return default
     errs = data.get("errors")
@@ -277,11 +277,11 @@ async def buy_item(item_id, expected_lzt_price):
         timeout=60,
     )
     if st in (401, 403):
-        msg = _err_msg(d, "LSZ auth failed")
+        msg = _err_msg(d, "Server 2 auth error")
         await notify.alert_admins(f"🚨 <b>LSZ Market token error:</b> <code>{msg}</code>", key="lsz:auth")
         return False, None, msg
     if st >= 400 or d.get("errors"):
-        msg = _err_msg(d, "Purchase failed on LSZ Market")
+        msg = _err_msg(d, "Purchase failed on Server 2")
         if "balance" in msg.lower() or "money" in msg.lower() or "недостаточно" in msg.lower():
             await notify.alert_admins(f"🚨 <b>LSZ Market wallet low!</b> {msg}", key="lsz:funds")
             return False, None, "⚠️ Service temporarily unavailable. Please try later."

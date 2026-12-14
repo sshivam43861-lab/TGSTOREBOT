@@ -61,9 +61,9 @@ async def show_s1_menu(target, uid, page=0, query=None):
             f"🖥️ <b>Server 1 — Direct Accounts</b>\n{LINE}\n"
             f"💰 <b>Your Balance:</b> {bal}\n\n"
             "📭 <b>No direct accounts in stock right now.</b>\n"
-            "<i>Try 🌐 Server 2 (LSZ Market) or check back soon!</i>",
+            "<i>Try 🌐 Server 2 or check back soon!</i>",
             KB(
-                [B("🌐 Switch to Server 2 (LSZ Market)", "tg:s2:0", style="primary")],
+                [B("🌐 Switch to Server 2", "tg:s2:0", style="primary")],
                 [B("⬅️ Server Selection", "buy", style="primary"), B("🏠 Main Menu", "back_main", style="primary")],
             ),
         )
@@ -119,14 +119,14 @@ async def show_s2_menu(target, uid, page=0, query=None):
         if rows is None:
             return await edit(
                 target,
-                f"🌐 <b>Server 2 — LSZ Market</b>\n{LINE}\n"
+                f"🌐 <b>Server 2 — Instant Accounts</b>\n{LINE}\n"
                 f"⚠️ <b>Temporarily unavailable:</b> <i>{esc(err or 'Try again in a few seconds')}</i>",
                 KB([B("🔄 Retry", "tg:s2:0", style="success")], [B("🖥️ Try Server 1", "tg:s1:0", style="primary")], [B("🏠 Main Menu", "back_main", style="primary")]),
             )
         if not rows:
             return await edit(
                 target,
-                f"🌐 <b>Server 2 — LSZ Market</b>\n{LINE}\n📭 <b>No accounts listed right now.</b>",
+                f"🌐 <b>Server 2 — Instant Accounts</b>\n{LINE}\n📭 <b>No accounts listed right now.</b>",
                 KB([B("🔄 Refresh", "tg:s2:0", style="primary")], [B("🖥️ Server 1", "tg:s1:0", style="success")], [B("🏠 Main Menu", "back_main", style="primary")]),
             )
         if query:
@@ -138,7 +138,7 @@ async def show_s2_menu(target, uid, page=0, query=None):
             if not rows:
                 return await edit(
                     target,
-                    f"❌ <b>No countries found on LSZ Market for:</b> <code>{esc(query)}</code>",
+                    f"❌ <b>No Server 2 countries found for:</b> <code>{esc(query)}</code>",
                     KB([B("🔎 Search Again", "s2:search", style="primary")], [B("⬅️ Back to Server 2", "tg:s2:0", style="primary")]),
                 )
         pages = (len(rows) - 1) // PER_PAGE + 1
@@ -153,10 +153,10 @@ async def show_s2_menu(target, uid, page=0, query=None):
             kb_rows += chunk(nums, 8)
         kb_rows.append([B("🔎 Search Country", "s2:search", style="primary"), B("🖥️ Server 1", "tg:s1:0", style="primary")])
         kb_rows.append([B("⬅️ Server List", "buy", style="primary"), B("🏠 Main Menu", "back_main", style="primary")])
-        head = f"🔍 <b>LSZ Market Search:</b> <code>{esc(query)}</code>" if query else "🌐 <b>Server 2 — LSZ Market</b>"
+        head = f"🔍 <b>Server 2 Search:</b> <code>{esc(query)}</code>" if query else "🌐 <b>Server 2 — Instant Accounts</b>"
         text = (
             f"💰 <b>Your Balance:</b> {bal}\n{head}\n{LINE}\n"
-            f"<b>📄 Page:</b> {page + 1}/{pages} · <i>Live LSZ Market Telegram Accounts</i>\n{LINE}\n"
+            f"<b>📄 Page:</b> {page + 1}/{pages} · <i>Instant Global Telegram Accounts</i>\n{LINE}\n"
             "<i>Select a country to view available accounts:</i>"
         )
         return await edit(target, text, KB(*kb_rows))
@@ -196,7 +196,7 @@ async def show_s2_menu(target, uid, page=0, query=None):
     )
     await edit(
         target,
-        f"🌐 <b>Server 2 — LSZ Market</b>\n{LINE}\n"
+        f"🌐 <b>Server 2 — Instant Accounts</b>\n{LINE}\n"
         "⚠️ <b>Server 2 is currently being set up by admin.</b>\n\n"
         "<i>Meanwhile, you can purchase verified accounts from 🖥️ Server 1!</i>",
         KB([B("🖥️ Open Server 1 (Direct Accounts)", "tg:s1:0", style="success")], [B("🏠 Main Menu", "back_main", style="primary")]),
@@ -228,13 +228,13 @@ async def entry(cq: CallbackQuery, state: FSMContext):
         f"💰 <b>Your Balance:</b> {bal}\n{LINE}\n"
         f"🖥️ <b>Server 1 (Direct Stock):</b> <b>{s1_count}</b> account(s) ready\n"
         f"<i>• Admin's own verified Telegram accounts with instant bot OTP &amp; 2FA info</i>\n\n"
-        f"🌐 <b>Server 2 (LSZ Market):</b> <i>{s2_status}</i>\n"
+        f"🌐 <b>Server 2 (Instant Accounts):</b> <i>{s2_status}</i>\n"
         f"<i>• Live global marketplace accounts with automatic purchase &amp; login OTP</i>\n{LINE}\n"
         "👇 <b>Choose a server to continue:</b>"
     )
     kb = KB(
         [B(f"🖥️ Server 1 · Direct Stock ({s1_count})", "tg:s1:0", style="success")],
-        [B("🌐 Server 2 · LSZ Market", "tg:s2:0", style="primary")],
+        [B("🌐 Server 2 · Instant Accounts", "tg:s2:0", style="primary")],
         [B("🏠 Main Menu", "back_main", style="primary")],
     )
     await edit(cq, text, kb)
@@ -423,7 +423,7 @@ async def s2_country_items(cq: CallbackQuery):
         return
     cc = cq.data.split(":", 2)[2].upper()
     await cq.answer()
-    await edit(cq, "⏳ <i>Fetching live LSZ Market listings...</i>")
+    await edit(cq, "⏳ <i>Fetching live Server 2 listings...</i>")
     items, err = await lzt.items_for_country(cc)
     if items is None:
         return await edit(cq, f"⚠️ <b>Could not load listings:</b> {esc(err)}", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
@@ -442,7 +442,7 @@ async def s2_country_items(cq: CallbackQuery):
         kb_rows.append([B(lbl[:64], f"s2:item:{it['item_id']}")])
     kb_rows.append([B("🔄 Refresh", f"s2:country:{cc}"), B("⬅️ Back", "tg:s2:0", style="primary")])
     text = (
-        f"🌐 <b>LSZ Market · {cheapest['flag']} {esc(cheapest['country_name'])}</b>\n{LINE}\n"
+        f"🌐 <b>Server 2 · {cheapest['flag']} {esc(cheapest['country_name'])}</b>\n{LINE}\n"
         f"💰 <b>Your Balance:</b> {bal}\n"
         f"📦 <b>Available:</b> {len(items)} account(s)\n"
         f"🏷️ <b>Starting at:</b> {fmt_short(cheapest['my_price'])}\n{LINE}\n"
@@ -464,7 +464,7 @@ async def s2_item_preview(cq: CallbackQuery):
     bal = await get_balance(cq.from_user.id)
     price = it["my_price"]
     text = (
-        f"🌐 <b>LSZ Market — Account #{iid}</b>\n{LINE}\n"
+        f"🌐 <b>Server 2 — Account #{iid}</b>\n{LINE}\n"
         f"<b>🌍 Country:</b> {it['flag']} {esc(it['country_name'])}\n"
         f"<b>📝 Title:</b> <i>{esc(it['title'][:100])}</i>\n"
         f"<b>🔐 2FA:</b> {'Yes' if it['has_2fa'] else 'No (Direct Login)'}\n"
@@ -531,7 +531,7 @@ async def _execute_lsz_buy(cq, candidates):
         return await edit(
             cq,
             f"<pre>✅ Purchased Successfully!</pre>\n{LINE}\n"
-            f"<b>🌐 Server:</b> Server 2 (LSZ Market)\n"
+            f"<b>🌐 Server:</b> Server 2\n"
             f"<b>🌍 Country:</b> {it['flag']} {esc(country_label)}\n"
             f"<b>📞 Number:</b> <code>{esc(res['phone'])}</code>{twofa_line}\n"
             f"<b>🏷️ Price:</b> {fmt_short(price)}\n"
@@ -554,7 +554,7 @@ async def s2_quick_buy(cq: CallbackQuery):
         return await cq.answer("⏳ Purchase processing... Please wait 5s", show_alert=True)
     cc = cq.data.split(":", 2)[2].upper()
     await cq.answer("🔄 Buying cheapest account...")
-    await edit(cq, "<b>🔄 Processing LSZ Market Purchase...</b>\n<i>Locking cheapest live account...</i>")
+    await edit(cq, "<b>🔄 Processing Server 2 Purchase...</b>\n<i>Locking cheapest live account...</i>")
     items, err = await lzt.items_for_country(cc, force=True)
     if not items:
         return await edit(cq, f"❌ <b>No accounts left:</b> {esc(err or 'Out of stock')}", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
@@ -569,7 +569,7 @@ async def s2_confirm_buy(cq: CallbackQuery):
         return await cq.answer("⏳ Purchase processing... Please wait 5s", show_alert=True)
     iid = int(cq.data.split(":", 2)[2])
     await cq.answer("🔄 Buying account...")
-    await edit(cq, "<b>🔄 Processing LSZ Market Purchase...</b>\n<i>Contacting LSZ Market...</i>")
+    await edit(cq, "<b>🔄 Processing Server 2 Purchase...</b>\n<i>Connecting to Server 2...</i>")
     items, err = await lzt.list_items(force=True)
     it = next((x for x in (items or []) if x["item_id"] == iid), None)
     if not it:
@@ -589,7 +589,7 @@ async def get_lsz_otp(cq: CallbackQuery):
     o = await orders.find_one({"_id": oid, "user_id": cq.from_user.id})
     if not o or not o.get("lsz_item_id"):
         return await cq.answer("❌ Order not found.", show_alert=True)
-    await cq.answer("🔎 Fetching OTP from LSZ Market...")
+    await cq.answer("🔎 Fetching login OTP...")
     status, code, pw_new, info = await lzt.get_login_code(o["lsz_item_id"])
     pw = pw_new or o.get("password") or ""
     twofa_txt = f"🔐 <b>2-Step Password:</b> <code>{esc(pw)}</code>" if pw else "🔓 <b>2-Step Verification:</b> None (Direct Login)"
