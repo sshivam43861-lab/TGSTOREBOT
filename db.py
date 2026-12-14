@@ -13,7 +13,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import DuplicateKeyError
 
-from config import DATABASE_URL, DB_NAME, UPI_ID, QC_API_BASE, SQLITE_PATH, LOG_CHANNELS, CHECK_CHANNELS, JOIN_URLS, ADMIN_IDS, API_ID, API_HASH
+from config import DATABASE_URL, DB_NAME, UPI_ID, QC_API_BASE, LSZ_API_URL, LSZ_API_TOKEN, LSZ_INR_RATE, SQLITE_PATH, LOG_CHANNELS, CHECK_CHANNELS, JOIN_URLS, ADMIN_IDS, API_ID, API_HASH
 import notify
 
 
@@ -443,6 +443,9 @@ DEFAULTS = {
     "panels": [],
     "tg_api_id": API_ID,
     "tg_api_hash": API_HASH,
+    "lsz_api_url": LSZ_API_URL,
+    "lsz_api_token": LSZ_API_TOKEN,
+    "lsz_inr_rate": LSZ_INR_RATE,
 }
 
 _cache = {"t": 0.0, "v": None}
@@ -550,6 +553,13 @@ async def is_admin(uid):
 async def get_panels():
     return list((await get_settings()).get("panels") or [])
 
+
+async def get_lsz_config():
+    s = await get_settings()
+    url = str(s.get('lsz_api_url') or LSZ_API_URL or 'https://prod-api.lzt.market').strip().rstrip('/')
+    tok = str(LSZ_API_TOKEN or s.get('lsz_api_token') or '').strip()
+    rate = float(s.get('lsz_inr_rate') or LSZ_INR_RATE or 0.0)
+    return url, tok, rate
 
 async def get_tg_api():
     s = await get_settings()

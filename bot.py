@@ -17,6 +17,7 @@ from config import BOT_TOKEN, BOT_TITLE, ADMIN_IDS, PORT
 from db import users, init_indexes, get_settings, get_force_channels, is_admin, utcnow
 import notify
 import qc
+import lzt
 import admin
 import recharge
 import tg
@@ -117,6 +118,7 @@ async def main():
     try:
         await bot.delete_webhook(drop_pending_updates=False)
         me = await bot.get_me()
+        notify.set_bot_username(me.username)
         if me.first_name != BOT_TITLE:
             try:
                 await bot.set_my_name(name=BOT_TITLE)
@@ -130,6 +132,7 @@ async def main():
         if health_runner:
             await health_runner.cleanup()
         await qc.close_session()
+        await lzt.close_session()
         await bot.session.close()
 
 

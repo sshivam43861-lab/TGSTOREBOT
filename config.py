@@ -44,6 +44,9 @@ SQLITE_PATH = _get_env("SQLITE_PATH", default="/data/bot.db" if os.path.isdir("/
 
 DB_NAME = _get_env("DB_NAME", default="TG_X_STOREZBOT")
 QC_API_BASE = _get_env("QC_API_BASE", "QC_API_URL").rstrip("/")
+LSZ_API_URL = _get_env("LSZ_API_URL", "LZT_API_URL", default="https://prod-api.lzt.market").rstrip("/")
+LSZ_API_TOKEN = _get_env("LSZ_API_TOKEN", "LZT_API_TOKEN")
+LSZ_INR_RATE = float(_get_env("LSZ_INR_RATE", default="0") or 0)
 
 BOT_TITLE = _get_env("BOT_TITLE", default="TG_X_STOREZBOT")
 SUPPORT_LINK = _get_env("SUPPORT_LINK", default="https://t.me/RADHEBHAI_OP")

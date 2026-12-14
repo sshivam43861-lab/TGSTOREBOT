@@ -231,8 +231,13 @@ async def history(cq: CallbackQuery):
         )
     kb_rows = []
     for o in rows:
-        if o.get("type") == "tg" and o.get("session") and o.get("_id"):
-            kb_rows.append([B(f"📩 Get OTP · {o.get('number', '')}", f"tg:otp:{o['_id']}", style="success")])
+        if o.get("type") == "tg":
+            if o.get("lsz_item_id") and o.get("_id"):
+                kb_rows.append([B(f"📩 Get OTP · {o.get('number', '')}", f"lsz:otp:{o['_id']}", style="success")])
+            elif o.get("session") and o.get("_id"):
+                kb_rows.append([B(f"📩 Get OTP · {o.get('number', '')}", f"tg:otp:{o['_id']}", style="success")])
+            elif o.get("api_order_id"):
+                kb_rows.append([B(f"📩 Get OTP · {o.get('number', '')}", f"s2:otp:{o['api_order_id']}", style="success")])
     kb_rows.append([B("👤 Profile", "stats", style="primary"), B("🏠 Main Menu", "back_main", style="primary")])
     await edit(
         cq,

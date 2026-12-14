@@ -12,8 +12,23 @@ def _emoji(a2):
     return "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in a2.upper())
 
 
+_CODE_TO_NAME = {}
+for _name_k, _code_v in _A2.items():
+    if _code_v not in _CODE_TO_NAME:
+        _CODE_TO_NAME[_code_v] = _name_k.title()
+_CODE_TO_NAME.update({"US": "USA", "GB": "United Kingdom", "AE": "UAE", "KR": "South Korea", "KP": "North Korea", "RU": "Russia", "IN": "India", "ID": "Indonesia"})
+
+def country_name_for(code_or_name):
+    raw = str(code_or_name or "").strip()
+    if len(raw) == 2 and raw.upper() in _CODE_TO_NAME:
+        return _CODE_TO_NAME[raw.upper()]
+    return raw or "Other"
+
 def flag_for(name):
-    n = _norm(name)
+    raw = str(name or "").strip()
+    if len(raw) == 2 and raw.isalpha():
+        return _emoji(raw.upper())
+    n = _norm(raw)
     a2 = _A2.get(n) or _A2.get(n.replace(" virtual", ""))
     return _emoji(a2) if a2 else "\U0001F30D"
 

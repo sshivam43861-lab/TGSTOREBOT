@@ -103,11 +103,11 @@ async def tg_code(uid, api_order_id):
     if not o:
         return {"kind": "missing"}
     if o.get("code"):
-        return {"kind": "ok", "number": o["number"], "code": o["code"], "password": o.get("password")}
+        return {"kind": "ok", "number": o["number"], "code": o["code"], "password": o.get("password"), "country": o.get("title", "Telegram").replace("Telegram · ", "")}
     st, d = await qc("s2", "GET", f"/v1/s2/code/{api_order_id}")
     if d.get("ok") and d.get("code"):
         await orders.update_one({"_id": o["_id"]}, {"$set": {"code": d["code"], "password": d.get("password")}})
-        return {"kind": "ok", "number": o["number"], "code": d["code"], "password": d.get("password")}
+        return {"kind": "ok", "number": o["number"], "code": d["code"], "password": d.get("password"), "country": o.get("title", "Telegram").replace("Telegram · ", "")}
     if d.get("ok"):
         return {"kind": "wait"}
     kind, text = await explain("s2", st, d)

@@ -7,9 +7,10 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
 import asyncio
 from config import ADMIN_IDS, BOT_TITLE
-from db import get_settings, set_setting, users, tg_stock, get_log_channels, get_force_channels, get_admins, is_admin, get_panels, get_tg_api, utcnow
+from db import get_settings, set_setting, users, tg_stock, get_log_channels, get_force_channels, get_admins, is_admin, get_panels, get_tg_api, get_lsz_config, utcnow
 import panels
 import tg_session
+import lzt
 from notify import get_bot
 from flows import admin_credit, admin_debit
 from qc import qc, get_api_base
@@ -56,6 +57,9 @@ class Adm(StatesGroup):
     st_2fa = State()
     tg_api_id = State()
     tg_api_hash = State()
+    lsz_token = State()
+    lsz_url = State()
+    lsz_rate = State()
 
 
 def mask(v, keep=6):
@@ -79,7 +83,7 @@ async def home(target):
         [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
         [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
         [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
-        [B("📥 Add TG Stock (IDs)", "adm:stock")],
+        [B("📥 Server 1 · TG Stock", "adm:stock"), B("🌐 Server 2 · LSZ Market", "adm:lsz")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
     )
     await edit(target, text, kb)
@@ -97,7 +101,7 @@ async def admin_cmd(msg: Message, state: FSMContext):
             [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
         [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
         [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
-        [B("📥 Add TG Stock (IDs)", "adm:stock")],
+        [B("📥 Server 1 · TG Stock", "adm:stock"), B("🌐 Server 2 · LSZ Market", "adm:lsz")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
         ),
     )
@@ -197,7 +201,7 @@ async def render_api(cq):
     base = await get_api_base()
     lines = [f"• <b>API Base URL:</b> <code>{esc(base or '❌ not set')}</code>"]
     lines.extend(f"• <b>{n}</b> ({d})\n   <code>{esc(mask(s['api_keys'].get(k)))}</code>" for k, n, d in APIS)
-    rows = [[B("🌐 Set API Base URL", "adm:apibase")]]
+    rows = [[B("🌐 LSZ Market (Server 2)", "adm:lsz", style="success")], [B("🌐 Set QC API Base URL", "adm:apibase")]]
     rows.extend([B(f"✏️ Change {n} key", f"adm:kset:{k}")] for k, n, d in APIS)
     rows.append([B("⬅️ Back", "adm:home", style="primary")])
     await edit(
@@ -282,6 +286,15 @@ async def key_save(msg: Message, state: FSMContext):
 async def balances(cq: CallbackQuery):
     await cq.answer("Checking…")
     lines = []
+    _url, lsz_tok, _rate = await get_lsz_config()
+    if lsz_tok:
+        ok, lbal, lcur, lerr = await lzt.get_balance()
+        if ok:
+            lines.append(f"✅ <b>LSZ Market (Server 2)</b> — Wallet: <b>{lbal:g} {esc(lcur)}</b>")
+        else:
+            lines.append(f"❌ <b>LSZ Market (Server 2)</b> — {esc(lerr)}")
+    else:
+        lines.append("➖ <b>LSZ Market (Server 2)</b> — token not set")
     for k, n, d in APIS:
         st, r = await qc(k, "GET", "/v1/balance")
         if r.get("ok"):
@@ -754,7 +767,7 @@ async def render_stock(target):
     lines = [f"• <b>{esc(k)}:</b> {v} left" for k, v in counts.items()] if counts else ["<i>No manual TG stock uploaded yet.</i>"]
     await edit(
         target,
-        f"📥 <b>Manual TG Account Stock ({len(unsold)} total)</b>\n{SEP}\n" + "\n".join(lines),
+        f"📥 <b>Server 1 — Direct TG Account Stock ({len(unsold)} total)</b>\n{SEP}\n" + "\n".join(lines),
         KB(
             [B("📲 Add Real Account (OTP Login)", "adm:stlogin", style="success")],
             [B("📝 Bulk Add (Text Format)", "adm:stadd", style="primary")],
@@ -837,6 +850,7 @@ async def render_panels(target):
     plist = await get_panels()
     lines = []
     rows = [
+        [B("🌐 LSZ Market (Server 2)", "adm:lsz", style="success")],
         [B("🔑 Built-in Server Keys (S2/S3/SMM)", "adm:api", style="primary")],
     ]
     for p in plist:
@@ -1006,7 +1020,7 @@ async def stlogin_start(cq: CallbackQuery, state: FSMContext):
         cq,
         f"📲 <b>Add Real Telegram Account (1/4)</b>\n{SEP}\n"
         "Send the <b>Country Name</b> (with flag if you want):\n"
-        "<i>Example: <code>India 🇮🇳</code> or <code>USA 🇺🇸</code></i>",
+        "<i>Example: <code>India (2026)</code> or <code>USA (2025)</code></i>",
         KB([B("❌ Cancel", "adm:stock", style="danger")]),
     )
 
@@ -1116,3 +1130,155 @@ async def stlogin_2fa(msg: Message, state: FSMContext):
         return await msg.answer(info, parse_mode="HTML")
     await state.clear()
     await msg.answer(info, parse_mode="HTML", reply_markup=KB([B("📥 TG Stock", "adm:stock", style="primary")]))
+
+
+# ============================== LSZ Market (Server 2) ==============================
+
+async def render_lsz(target, check_bal=False):
+    url, tok, rate = await get_lsz_config()
+    pct = float((await get_settings())["profit"].get("s2", 0.0) or 0.0)
+    bal_line = "<i>Tap Check Balance below to fetch live wallet</i>"
+    if tok and check_bal:
+        ok, bal, cur, err = await lzt.get_balance()
+        if ok:
+            bal_line = f"💰 <b>Live Wallet:</b> <b>{bal:g} {esc(cur)}</b>"
+        else:
+            bal_line = f"⚠️ <b>Balance Check:</b> <code>{esc(err)}</code>"
+    elif not tok:
+        bal_line = "<i>Add your LSZ / LZT Market Bearer Token to activate Server 2.</i>"
+    rate_txt = f"₹{rate:g} per unit (custom)" if rate > 0 else "Auto Live FX (USD/RUB → INR)"
+    text = (
+        f"🌐 <b>Server 2 — LSZ Market Panel</b>\n{SEP}\n"
+        f"• <b>Token:</b> <code>{esc(mask(tok))}</code>\n"
+        f"• <b>API URL:</b> <code>{esc(url)}</code>\n"
+        f"• <b>Profit % (Server 2):</b> <b>{pct:g}%</b>\n"
+        f"• <b>FX Rate:</b> <i>{esc(rate_txt)}</i>\n"
+        f"• {bal_line}"
+    )
+    rows = [
+        [B("🔑 Set LSZ API Token", "adm:lsz_tok", style="success")],
+        [B("📈 Set Server 2 Profit %", "adm:pset:s2", style="primary"), B("💱 Set INR Rate", "adm:lsz_rate", style="primary")],
+        [B("🌐 Set LSZ API URL", "adm:lsz_url"), B("🔄 Check Balance", "adm:lsz_chk")],
+    ]
+    if tok:
+        rows.append([B("🗑 Remove LSZ Token", "adm:lsz_del", style="danger")])
+    rows.append([B("⬅️ Admin Home", "adm:home", style="primary")])
+    await edit(target, text, KB(*rows))
+
+
+@router.callback_query(F.data == "adm:lsz", IS_ADMIN)
+async def lsz_menu(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    await render_lsz(cq, check_bal=False)
+
+
+@router.callback_query(F.data == "adm:lsz_chk", IS_ADMIN)
+async def lsz_check_bal(cq: CallbackQuery):
+    await cq.answer("Checking LSZ wallet...")
+    await render_lsz(cq, check_bal=True)
+
+
+@router.callback_query(F.data == "adm:lsz_del", IS_ADMIN)
+async def lsz_del_tok(cq: CallbackQuery):
+    await set_setting(lsz_api_token="")
+    await cq.answer("Token removed")
+    await render_lsz(cq, check_bal=False)
+
+
+@router.callback_query(F.data == "adm:lsz_tok", IS_ADMIN)
+async def lsz_tok_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.lsz_token)
+    await edit(
+        cq,
+        f"🔑 <b>Set LSZ / LZT Market API Token</b>\n{SEP}\n"
+        "Paste your API Bearer Token from your LSZ / LZT Market account settings.\n"
+        "<i>Your message will be deleted right away for security.</i>",
+        KB([B("❌ Cancel", "adm:lsz", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.lsz_token), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def lsz_tok_save(msg: Message, state: FSMContext):
+    tok = msg.text.strip()
+    await _del(msg)
+    if len(tok) < 12:
+        return await msg.answer("❌ Token looks too short. Send the full API token.")
+    wait = await msg.answer("⏳ <i>Verifying LSZ Market token...</i>", parse_mode="HTML")
+    url, _, _ = await get_lsz_config()
+    ok, bal, cur, err = await lzt.get_balance(token=tok, base_url=url)
+    if not ok and ("invalid" in err.lower() or "token" in err.lower() or "401" in err or "403" in err):
+        return await edit(
+            wait,
+            f"❌ <b>Token rejected:</b> <code>{esc(err)}</code>\nSend a valid token:",
+            KB([B("❌ Cancel", "adm:lsz", style="danger")]),
+        )
+    await state.clear()
+    await set_setting(lsz_api_token=tok)
+    note = (
+        f"💰 <b>Live LSZ Wallet:</b> <b>{bal:g} {esc(cur)}</b>"
+        if ok
+        else f"⚠️ Saved! Balance note: <code>{esc(err)}</code>"
+    )
+    await edit(
+        wait,
+        f"✅ <b>LSZ Market Token Saved!</b>\nServer 2 is now live for all users.\n{note}",
+        KB([B("🌐 LSZ Market Settings", "adm:lsz", style="primary")]),
+    )
+
+
+@router.callback_query(F.data == "adm:lsz_url", IS_ADMIN)
+async def lsz_url_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.lsz_url)
+    await edit(
+        cq,
+        "🌐 <b>Set LSZ Market API URL</b>\n"
+        "Default: <code>https://prod-api.lzt.market</code>\nSend the new URL:",
+        KB([B("❌ Cancel", "adm:lsz", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.lsz_url), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def lsz_url_save(msg: Message, state: FSMContext):
+    url = msg.text.strip().rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        return await msg.answer("❌ URL must start with http:// or https://")
+    await state.clear()
+    await set_setting(lsz_api_url=url)
+    await msg.answer(
+        f"✅ <b>LSZ API URL saved:</b> <code>{esc(url)}</code>",
+        parse_mode="HTML",
+        reply_markup=KB([B("🌐 LSZ Market Settings", "adm:lsz", style="primary")]),
+    )
+
+
+@router.callback_query(F.data == "adm:lsz_rate", IS_ADMIN)
+async def lsz_rate_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.lsz_rate)
+    await edit(
+        cq,
+        "💱 <b>Set Custom INR Conversion Rate</b>\n"
+        "Send <code>0</code> for automatic live USD/RUB → INR conversion,\n"
+        "or send a fixed rate (example: <code>1.0</code> if 1 RUB = ₹1, or <code>88</code> for USD).",
+        KB([B("❌ Cancel", "adm:lsz", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.lsz_rate), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def lsz_rate_save(msg: Message, state: FSMContext):
+    try:
+        r = float(msg.text.strip())
+        assert 0 <= r <= 1000
+    except Exception:
+        return await msg.answer("❌ Send 0 (Auto) or a positive number.")
+    await state.clear()
+    await set_setting(lsz_inr_rate=r)
+    lbl = "Auto Live FX" if r == 0 else f"₹{r:g}"
+    await msg.answer(
+        f"✅ <b>FX Rate updated:</b> <b>{lbl}</b>",
+        parse_mode="HTML",
+        reply_markup=KB([B("🌐 LSZ Market Settings", "adm:lsz", style="primary")]),
+    )

@@ -14,7 +14,7 @@ from flows import (
     find_service, search_services, is_wa, norm, OTP_TIMEOUT, CANCEL_LOCK,
 )
 from flags import flag_for
-from notify import get_bot, log_event
+from notify import get_bot, log_number_purchased, log_otp_received
 from utils import B, KB, esc, fmt_curr, fmt_short, edit, is_spamming, chunk, NOPREV
 
 router = Router()
@@ -474,11 +474,11 @@ async def show_completed(task, otp):
         f"💬 <b>OTP:</b> <code>{esc(otp)}</code>",
         kb,
     )
-    await log_event(
-        f"📲 <b>OTP Delivered</b>\n"
-        f"• <b>User:</b> <code>{task['user_id']}</code>\n"
-        f"• <b>Service:</b> {esc(task['service'])} ({esc(task['country'])})\n"
-        f"• <b>Price:</b> {fmt_curr(task['price'])}"
+    await log_otp_received(
+        task["user_id"],
+        task["service"],
+        task["country"],
+        "+" + str(task["phone"]).lstrip("+"),
     )
     if is_wa(task["service"]):
         try:
@@ -503,7 +503,9 @@ async def buy_cb(cq: CallbackQuery):
     r = await buy_s3(cq.from_user.id, sid, cid, op, float(shown), cq.message.chat.id, cq.message.message_id)
     k = r["kind"]
     if k == "ok":
-        text, kb = wait_view(r["task"], OTP_TIMEOUT)
+        t = r["task"]
+        await log_number_purchased(cq.from_user.id, t["service"], t["country"], "+" + str(t["phone"]).lstrip("+"), t["price"])
+        text, kb = wait_view(t, OTP_TIMEOUT)
         return await edit(cq, text, kb)
     if k == "price":
         await cq.message.answer(f"ℹ️ Price changed to <b>{fmt_short(r['price'])}</b>. Please confirm again.", parse_mode="HTML")
