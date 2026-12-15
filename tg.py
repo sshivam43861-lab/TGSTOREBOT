@@ -492,105 +492,43 @@ async def s2_item_preview(cq: CallbackQuery):
     if not it:
         return await cq.answer("❌ Listing sold out or refreshed. Pick another!", show_alert=True)
     await cq.answer()
-    bal = await get_balance(cq.from_user.id)
     price = it["my_price"]
+    
+    import time
+    def _time_ago(ts):
+        if not ts: return "N/A"
+        diff = int(time.time() - ts)
+        if diff < 60: return "just now"
+        if diff < 3600: return f"{diff // 60}m ago"
+        if diff < 86400: return f"{diff // 3600}h ago"
+        return f"{diff // 86400}d ago"
+
+    origin_str = it.get("origin") or "Autoreg"
+    resale_str = f"\nResale Origin : {esc(it.get('resale_origin'))}" if it.get("resale_origin") else ""
+    uploaded_str = f"{time.strftime('%d %b %Y', time.gmtime(it['uploaded_ts']))} ({_time_ago(it['uploaded_ts'])})" if it.get("uploaded_ts") else "N/A"
+    last_seen_str = _time_ago(it.get("last_seen_ts"))
+
     text = (
-        f"🌐 <b>Server 2 — Account #{iid}</b>\n{LINE}\n"
-        f"<b>🌍 Country:</b> {it['flag']} {esc(it['country_name'])}\n"
-        f"<b>📝 Title:</b> <i>{esc(it['title'][:100])}</i>\n"
-        f"<b>🔐 2FA:</b> {'Yes' if it['has_2fa'] else 'No (Direct Login)'}\n"
-        f"<b>⭐ Premium:</b> {'Yes' if it['premium'] else 'No'}\n"
-        f"<b>🛡️ SpamBlock:</b> {'Yes' if it['spam_block'] else 'Clean'}\n"
-        f"<b>🏷️ Price:</b> {fmt_short(price)}\n{LINE}\n"
-        f"💰 <b>Your Balance:</b> {fmt_curr(bal)}\n"
+        "<b>ACCOUNT DETAILS</b>\n"
+        f"{LINE}\n\n"
+        f"<b>Country</b>     : {it['flag']} {esc(it['country_name'])} ({it['country_code']})\n"
+        f"<b>Price</b>       : {fmt_short(price)}\n"
+        f"<b>Origin</b>      : {esc(origin_str)}{resale_str}\n\n"
+        f"<b>Uploaded</b>    : {uploaded_str}\n"
+        f"<b>Last Seen</b>   : {last_seen_str}\n"
+        f"{LINE}\n\n"
+        f"<b>Premium</b>     : {'Yes' if it['premium'] else 'No'}\n"
+        f"<b>Groups/Ch</b>   : {it['channels']} Ch | {it['groups']} Grp | {it['admin']} Adm\n"
+        f"<b>Spam</b>        : {'Yes' if it['spam_block'] else 'No'}\n"
+        f"<b>2FA</b>         : {'Yes' if it['has_2fa'] else 'No'}\n"
+        f"<b>Email</b>       : {'Yes' if it.get('email') else 'No'}\n"
+        f"{LINE}"
     )
-    if bal < price:
-        text += f"\n❌ <b>Insufficient Balance!</b>\n<i>Shortage: {fmt_curr(price - bal)}</i>"
-        kb = KB([B("💳 Deposit Money (UPI)", "recharge", style="success")], [B("⬅️ Back", f"s2:country:{it['country_code']}", style="primary")])
-    else:
-        kb = KB(
-            [B(f"🛒 Confirm Buy · {fmt_short(price)}", f"s2:confirm:{iid}", style="success")],
-            [B("⬅️ Back", f"s2:country:{it['country_code']}", style="primary")],
-        )
+    kb = KB(
+        [B(f"Buy {fmt_short(price)}", f"s2:confirm:{iid}", style="success")],
+        [B("Back", f"s2:country:{it['country_code']}", style="primary"), B("Refresh", f"s2:item:{iid}", style="success")],
+    )
     await edit(cq, text, kb)
-
-
-async def _execute_lsz_buy(cq, candidates):
-    uid = cq.from_user.id
-    last_err = "Sold out"
-    for it in candidates[:2]:
-        price = it["my_price"]
-        if not await charge(uid, price):
-            need = round(price - await get_balance(uid), 2)
-            return await edit(
-                cq,
-                f"❌ <b>Insufficient Balance!</b>\n<i>Shortage: {fmt_curr(need)}</i>",
-                KB([B("💳 Deposit Money (UPI)", "recharge", style="success")], [B("⬅️ Back to Server 2", "tg:s2:0", style="primary")]),
-            )
-        ok, res, err = await lzt.buy_item(it["item_id"], it["lzt_price"])
-        if not ok:
-            await refund(uid, price)
-            last_err = err
-            continue
-        pw = res.get("password") or ""
-        country_label = f"{it['country_name']}"
-        order = {
-            "user_id": uid,
-            "type": "tg",
-            "server": "lsz",
-            "category": "Fresh Account",
-            "country": country_label,
-            "lsz_item_id": res["item_id"],
-            "title": f"Telegram · {country_label}",
-            "number": res["phone"],
-            "password": pw,
-            "session": res.get("raw") or "",
-            "price": price,
-            "date": utcnow(),
-        }
-        ins = await orders.insert_one(order)
-        oid = str(ins.inserted_id)
-        await log_number_purchased(uid, "Fresh Account", country_label, res["phone"], price)
-        bal = await get_balance(uid)
-        twofa_line = f"\n🔐 <b>2-Step Password:</b> <code>{esc(pw)}</code>" if pw else "\n🔓 <b>2-Step Verification:</b> None (Direct Login)"
-        btns = [
-            [B("📩 Get OTP", f"lsz:otp:{oid}", style="success"), B("📋 Copy Number", copy=res["phone"])],
-        ]
-        if pw:
-            btns.append([B("🔑 Copy 2FA Pass", copy=pw)])
-        btns.append([B("🏠 Main Menu", "back_main", style="primary")])
-        return await edit(
-            cq,
-            f"<pre>✅ Purchased Successfully!</pre>\n{LINE}\n"
-            f"<b>🌐 Server:</b> Server 2\n"
-            f"<b>🌍 Country:</b> {it['flag']} {esc(country_label)}\n"
-            f"<b>📞 Number:</b> <code>{esc(res['phone'])}</code>{twofa_line}\n"
-            f"<b>🏷️ Price:</b> {fmt_short(price)}\n"
-            f"<b>💸 Balance:</b> {fmt_curr(bal)}\n{LINE}\n"
-            "<i>1. Request login OTP in Telegram using this number.\n2. Tap <b>Get OTP</b> below to receive the code.</i>",
-            KB(*btns),
-        )
-    await edit(
-        cq,
-        f"❌ <b>Purchase Failed</b>\n<i>{esc(last_err)}</i>\n<i>You were not charged.</i>",
-        KB([B("🔄 Try Again", "tg:s2:0", style="primary")], [B("🏠 Main Menu", "back_main", style="primary")]),
-    )
-
-
-@router.callback_query(F.data.startswith("s2:quick:"))
-async def s2_quick_buy(cq: CallbackQuery):
-    if not await gate(cq):
-        return
-    if is_spamming(cq.from_user.id, "lszbuy", 5):
-        return await cq.answer("⏳ Purchase processing... Please wait 5s", show_alert=True)
-    cc = cq.data.split(":", 2)[2].upper()
-    await cq.answer("🔄 Buying cheapest account...")
-    await edit(cq, "<b>🔄 Processing Server 2 Purchase...</b>\n<i>Locking cheapest live account...</i>")
-    items, err = await lzt.items_for_country(cc, force=True)
-    if not items:
-        return await edit(cq, f"❌ <b>No accounts left:</b> {esc(err or 'Out of stock')}", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
-    await _execute_lsz_buy(cq, items)
-
 
 @router.callback_query(F.data.startswith("s2:confirm:"))
 async def s2_confirm_buy(cq: CallbackQuery):

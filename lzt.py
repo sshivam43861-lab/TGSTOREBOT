@@ -173,6 +173,27 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
     is_reseller = "reseller" in title_lower or "shop" in title_lower or "store" in title_lower
     is_autolog = "autolog" in title_lower or "logger" in title_lower or "auto" in title_lower or "autoreg" in title_lower
 
+    origin = str(item.get("item_origin") or "Autoreg").strip()
+    resale_origin = str(item.get("resale_item_origin") or "").strip()
+    last_seen_ts = int(item.get("telegram_last_seen") or 0)
+    uploaded_ts = int(item.get("published_date") or 0)
+    
+    # spam: telegram_spam_block == 1 or -1 or true -> "Yes" / "No"
+    sp = item.get("telegram_spam_block")
+    is_spam_bool = (sp == 1 or sp == True or (isinstance(sp, int) and sp > 0) or "spam" in title_lower)
+    
+    # 2fa: telegram_password
+    pw_val = item.get("telegram_password")
+    has_2fa_bool = bool(pw_val and pw_val != 0 and pw_val != "0")
+    
+    # email: telegram_email
+    has_email = bool(item.get("telegram_email"))
+    
+    # channels / groups / admin
+    ch_count = int(item.get("telegram_channels_count") or 0)
+    grp_count = int(item.get("telegram_chats_count") or int(item.get("telegram_conversations_count") or 0))
+    adm_count = int(item.get("telegram_admin_count") or 0)
+
     return {
         "item_id": int(iid),
         "title": str(item.get("title_en") or item.get("title") or "Telegram Account").strip(),
@@ -183,13 +204,19 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
         "currency": cur,
         "inr_cost": round(inr_cost, 2),
         "my_price": sell_inr,
-        "has_2fa": bool(item.get("telegram_password")),
-        "spam_block": is_spam,
+        "has_2fa": has_2fa_bool,
+        "spam_block": is_spam_bool,
         "premium": is_prem,
         "star": has_star,
         "old": is_old,
-        "reseller": is_reseller,
-        "autolog": is_autolog,
+        "origin": origin,
+        "resale_origin": resale_origin,
+        "uploaded_ts": uploaded_ts,
+        "last_seen_ts": last_seen_ts,
+        "channels": ch_count,
+        "groups": grp_count,
+        "admin": adm_count,
+        "email": has_email,
     }
 
 
