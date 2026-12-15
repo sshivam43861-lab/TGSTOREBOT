@@ -4,7 +4,7 @@ import ssl
 import time
 import aiohttp
 import certifi
-from db import get_lsz_config, profit_pct
+from db import get_lsz_config, profit_pct, get_country_price, get_all_country_prices
 from flags import flag_for, country_name_for
 from flows import with_profit
 import notify
@@ -56,6 +56,17 @@ CATALOG_COUNTRIES = [
     ("AU", "Australia", 35.0),
     ("SL", "Sierra Leone", 9.0),
 ]
+
+CATALOG_DICT = {cc: (name, base_inr) for cc, name, base_inr in CATALOG_COUNTRIES}
+
+def _catalog_base_cost(cc):
+    entry = CATALOG_DICT.get(str(cc).upper().strip())
+    return entry[1] if entry else 10.0
+
+def _catalog_name(cc):
+    entry = CATALOG_DICT.get(str(cc).upper().strip())
+    return entry[0] if entry else country_name_for(cc)
+
 
 
 async def _sess():
@@ -197,7 +208,7 @@ def _extract_country_code(item):
     return raw[:12].upper()
 
 
-def _normalize_item(item, pct, custom_rate, fx, top_cur="usd"):
+def _normalize_item(item, pct, custom_rate, fx, custom_price=None, base_cost=10.0, top_cur="usd"):
     iid = item.get("item_id")
     if not iid:
         return None
@@ -215,7 +226,15 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="usd"):
     else:
         inr_cost = lzt_price * fx["rub_inr"]
         
-    sell_inr = with_profit(inr_cost, pct, whole=True)
+    if custom_price is not None and float(custom_price) > 0:
+        c_price = float(custom_price)
+        margin = max(0.0, c_price - base_cost)
+        if inr_cost <= max(base_cost * 1.35, base_cost + 3.5) and inr_cost < c_price:
+            sell_inr = round(c_price, 2)
+        else:
+            sell_inr = max(c_price, round(inr_cost + margin, 2))
+    else:
+        sell_inr = with_profit(inr_cost, pct, whole=True)
     cc = _extract_country_code(item)
     cname = country_name_for(cc)
     flag = flag_for(cc if len(cc) == 2 else cname)
@@ -275,10 +294,15 @@ async def list_countries(force=False):
     _, _, custom_rate = await get_lsz_config()
     pct = await profit_pct("s2")
     fx = await _fx_rates()
+    custom_prices = await get_all_country_prices()
     
     rows = []
     for cc, name, base_inr in CATALOG_COUNTRIES:
-        sell_inr = with_profit(base_inr, pct, whole=True)
+        is_custom = cc in custom_prices and custom_prices[cc] > 0
+        if is_custom:
+            sell_inr = round(float(custom_prices[cc]), 2)
+        else:
+            sell_inr = with_profit(base_inr, pct, whole=True)
         fl = flag_for(cc)
         rows.append({
             "country_code": cc,
@@ -286,6 +310,7 @@ async def list_countries(force=False):
             "country_name": name,
             "my_price": sell_inr,
             "stock": "Live",
+            "is_custom": is_custom,
         })
     return rows, None
 
@@ -296,6 +321,9 @@ async def items_for_country(cc, page=1):
     fx = await _fx_rates()
 
     cc_upper = str(cc).upper().strip()
+    custom_price = await get_country_price(cc_upper)
+    base_cost = _catalog_base_cost(cc_upper)
+
     st, d = await request(
         "GET",
         "/telegram",
@@ -312,7 +340,10 @@ async def items_for_country(cc, page=1):
     out = []
     seen = set()
     for it in raw_items:
-        norm = _normalize_item(it, pct, custom_rate, fx, top_cur=top_cur)
+        norm = _normalize_item(
+            it, pct, custom_rate, fx,
+            custom_price=custom_price, base_cost=base_cost, top_cur=top_cur
+        )
         if norm and norm["item_id"] not in seen and norm["my_price"] > 0:
             seen.add(norm["item_id"])
             out.append(norm)
@@ -424,5 +455,11 @@ async def get_item(item_id):
     if st == 200 and isinstance(d, dict):
         item = d.get("item") or d
         top_cur = str(d.get("currency") or "usd").lower()
-        return _normalize_item(item, pct, custom_rate, fx, top_cur=top_cur)
+        cc = _extract_country_code(item)
+        custom_price = await get_country_price(cc)
+        base_cost = _catalog_base_cost(cc)
+        return _normalize_item(
+            item, pct, custom_rate, fx,
+            custom_price=custom_price, base_cost=base_cost, top_cur=top_cur
+        )
     return None

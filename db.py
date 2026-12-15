@@ -78,6 +78,16 @@ def _set_field(doc, path, val):
         cur = cur[part]
     cur[parts[-1]] = copy.deepcopy(val)
 
+def _unset_field(doc, path):
+    parts = str(path).split(".")
+    cur = doc
+    for part in parts[:-1]:
+        if not isinstance(cur, dict) or part not in cur:
+            return
+        cur = cur[part]
+    if isinstance(cur, dict) and parts[-1] in cur:
+        del cur[parts[-1]]
+
 
 def _matches(doc, flt):
     if not flt:
@@ -153,6 +163,9 @@ def _apply_update(doc, upd):
         for k, delta in upd["$inc"].items():
             cur, _ = _get_field(out, k)
             _set_field(out, k, (cur or 0) + delta)
+    if "$unset" in upd:
+        for k in upd["$unset"].keys():
+            _unset_field(out, k)
     return out
 
 
@@ -428,6 +441,7 @@ DEFAULTS = {
     "services": {"tg": True, "wa": True, "otp": True, "smm": True},
     "api_keys": {"s2": "", "s3": "", "smm": ""},
     "profit": {"s2": 0.0, "s3": 0.0, "smm": 0.0},
+    "country_prices": {},
     "QC_API_BASE": QC_API_BASE,
     "auto_upi_active": True,
     "manual_upi_active": True,
@@ -589,3 +603,31 @@ async def refund(uid, amount):
         print(f"[wallet] !!! REFUND FAILED user={uid} amount={amount}")
         await notify.alert_admins(f"🚨 <b>REFUND FAILED</b> user <code>{uid}</code> amount ₹{amount:g} - credit manually with /credit")
         return False
+
+async def get_country_price(cc):
+    s = await get_settings()
+    prices = s.get("country_prices") or {}
+    cc_up = str(cc).upper().strip()
+    val = prices.get(cc_up)
+    return float(val) if val is not None and float(val) > 0 else None
+
+
+async def get_all_country_prices():
+    s = await get_settings()
+    prices = s.get("country_prices") or {}
+    return {str(k).upper(): float(v) for k, v in prices.items() if v is not None and float(v) > 0}
+
+
+async def set_country_price(cc, price):
+    cc_up = str(cc).upper().strip()
+    if price is None or float(price) <= 0:
+        await settings_col.update_one({"_id": "bot_settings"}, {"$unset": {f"country_prices.{cc_up}": ""}})
+    else:
+        await settings_col.update_one({"_id": "bot_settings"}, {"$set": {f"country_prices.{cc_up}": round(float(price), 2)}})
+    _cache["v"] = None
+
+
+async def reset_all_country_prices():
+    await settings_col.update_one({"_id": "bot_settings"}, {"$set": {"country_prices": {}}})
+    _cache["v"] = None
+

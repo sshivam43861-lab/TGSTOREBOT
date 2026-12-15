@@ -12,7 +12,8 @@ import panels
 import tg_session
 import lzt
 from notify import get_bot
-from flows import admin_credit, admin_debit
+from flows import admin_credit, admin_debit, with_profit
+from db import get_country_price, get_all_country_prices, set_country_price, reset_all_country_prices
 from qc import qc, get_api_base
 from utils import B, KB, esc, fmt_curr, edit, SEP
 
@@ -60,6 +61,8 @@ class Adm(StatesGroup):
     lsz_token = State()
     lsz_url = State()
     lsz_rate = State()
+    cty_price = State()
+    cty_search = State()
 
 
 def mask(v, keep=6):
@@ -84,7 +87,7 @@ async def home(target):
         [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
         [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
         [B("📥 Server 1 · TG Stock", "adm:stock"), B("💬 Server 3 · WA Stock", "adm:wastock")],
-        [B("🌐 Server 2 · Marketplace", "adm:lsz")],
+        [B("🌐 Server 2 · Marketplace", "adm:lsz"), B("🌍 Country Prices", "adm:cty:0")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
     )
     await edit(target, text, kb)
@@ -103,7 +106,7 @@ async def admin_cmd(msg: Message, state: FSMContext):
         [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
         [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
         [B("📥 Server 1 · TG Stock", "adm:stock"), B("💬 Server 3 · WA Stock", "adm:wastock")],
-        [B("🌐 Server 2 · Marketplace", "adm:lsz")],
+        [B("🌐 Server 2 · Marketplace", "adm:lsz"), B("🌍 Country Prices", "adm:cty:0")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
         ),
     )
@@ -148,6 +151,7 @@ async def render_profit(cq):
     s = await get_settings()
     lines = [f"• <b>{n}</b> ({d}): <b>{float(s['profit'].get(k, 0)):g}%</b>" for k, n, d in APIS]
     rows = [[B(f"✏️ {n} profit %", f"adm:pset:{k}")] for k, n, d in APIS]
+    rows.append([B("🌍 Per-Country Pricing (Server 2)", "adm:cty:0", style="success")])
     rows.append([B("⬅️ Back", "adm:home", style="primary")])
     await edit(
         cq,
@@ -1159,6 +1163,7 @@ async def render_lsz(target, check_bal=False):
     )
     rows = [
         [B("🔑 Set LSZ API Token", "adm:lsz_tok", style="success")],
+        [B("🌍 Set Country Prices (₹)", "adm:cty:0", style="success")],
         [B("📈 Set Server 2 Profit %", "adm:pset:s2", style="primary"), B("💱 Set INR Rate", "adm:lsz_rate", style="primary")],
         [B("🌐 Set LSZ API URL", "adm:lsz_url"), B("🔄 Check Balance", "adm:lsz_chk")],
     ]
@@ -1379,3 +1384,257 @@ async def wastclr_all(cq: CallbackQuery):
     await wa_stock.delete_many({"sold": {"$ne": True}})
     await cq.answer("All unsold WhatsApp stock cleared", show_alert=True)
     await wastock_menu(cq, None)
+
+
+# ============================== Country Pricing (Server 2) ==============================
+
+async def render_country_prices(target, page=0, query=None):
+    from lzt import CATALOG_COUNTRIES
+    from flags import flag_for
+    from db import get_all_country_prices, profit_pct
+    from utils import chunk
+
+    custom_prices = await get_all_country_prices()
+    global_pct = await profit_pct("s2")
+
+    items = []
+    for cc, name, base_inr in CATALOG_COUNTRIES:
+        is_custom = cc in custom_prices and custom_prices[cc] > 0
+        cur_price = custom_prices[cc] if is_custom else with_profit(base_inr, global_pct, whole=True)
+        items.append({
+            "cc": cc,
+            "name": name,
+            "base_inr": base_inr,
+            "cur_price": cur_price,
+            "is_custom": is_custom,
+            "flag": flag_for(cc),
+        })
+
+    if query:
+        q = str(query).lower().strip()
+        items = [x for x in items if q in x["cc"].lower() or q in x["name"].lower()]
+        if not items:
+            return await edit(
+                target,
+                f"❌ <b>No countries found for:</b> <code>{esc(query)}</code>",
+                KB([B("🔎 Search Again", "adm:cty_search", style="primary")], [B("⬅️ All Countries", "adm:cty:0", style="primary")]),
+            )
+
+    PER_PAGE = 10
+    pages = max(1, (len(items) + PER_PAGE - 1) // PER_PAGE)
+    page = max(0, min(page, pages - 1))
+
+    shown = items[page * PER_PAGE : (page + 1) * PER_PAGE]
+    btns = []
+    for x in shown:
+        star = " ⭐️" if x["is_custom"] else ""
+        label = f"{x['flag']} {x['name'][:12]} · ₹{x['cur_price']:g}{star}"
+        btns.append(B(label[:64], f"adm:cty_edit:{x['cc']}"))
+
+    kb_rows = chunk(btns, 2)
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(B("⬅️ Prev", f"adm:cty:{page - 1}"))
+        nav.append(B(f"{page + 1}/{pages}", "adm:noop"))
+        if page < pages - 1:
+            nav.append(B("Next ➡️", f"adm:cty:{page + 1}"))
+        kb_rows.append(nav)
+
+    custom_count = len(custom_prices)
+    total_count = len(CATALOG_COUNTRIES)
+
+    kb_rows.append([B("🔎 Search Country", "adm:cty_search", style="primary"), B("🔄 Reset All Prices", "adm:cty_reset_all", style="danger")])
+    kb_rows.append([B("🌐 Server 2 Menu", "adm:lsz", style="primary"), B("🏠 Admin Home", "adm:home", style="primary")])
+
+    head = f"🔍 <b>Search:</b> <code>{esc(query)}</code>" if query else "🌍 <b>Server 2 — Country Pricing</b>"
+    text = (
+        f"{head}\n{SEP}\n"
+        f"• <b>Global Server 2 Profit:</b> <b>+{global_pct:g}%</b>\n"
+        f"• <b>Custom Prices Set:</b> <b>{custom_count} / {total_count}</b> countries ⭐️\n"
+        f"• <b>Page:</b> {page + 1}/{pages}\n{SEP}\n"
+        "<i>Tap any country below to set or change its selling price:</i>"
+    )
+    await edit(target, text, KB(*kb_rows))
+
+
+async def render_country_edit(target, cc):
+    from lzt import _catalog_base_cost, _catalog_name
+    from flags import flag_for
+    from db import get_country_price, profit_pct
+
+    cc = str(cc).upper().strip()
+    name = _catalog_name(cc)
+    flag = flag_for(cc)
+    base_inr = _catalog_base_cost(cc)
+    global_pct = await profit_pct("s2")
+    default_price = with_profit(base_inr, global_pct, whole=True)
+
+    custom_price = await get_country_price(cc)
+    is_custom = custom_price is not None and custom_price > 0
+    cur_price = custom_price if is_custom else default_price
+    profit_margin = cur_price - base_inr
+
+    status_badge = "⭐️ <b>(Custom Price Set)</b>" if is_custom else "<i>(Default Formula)</i>"
+
+    text = (
+        f"🌍 <b>Country Pricing: {flag} {esc(name)} ({cc})</b>\n{SEP}\n"
+        f"• <b>Base Market Cost:</b> ₹{base_inr:g}\n"
+        f"• <b>Global Profit %:</b> +{global_pct:g}% (Formula: ₹{default_price:g})\n"
+        f"• <b>Current Selling Price:</b> <b>₹{cur_price:g}</b> {status_badge}\n"
+        f"• <b>Your Profit Margin:</b> <b>+₹{profit_margin:g}</b> per account\n{SEP}\n"
+        "<i>Tap a quick preset below or enter an exact custom price:</i>"
+    )
+
+    presets = []
+    base_int = int(round(base_inr))
+    for delta in [3, 5, 10, 15]:
+        p = base_int + delta
+        if p != cur_price:
+            presets.append(B(f"₹{p}", f"adm:cty_quick:{cc}:{p}"))
+    if int(cur_price + 5) not in [base_int + d for d in [3, 5, 10, 15]]:
+        presets.append(B(f"₹{int(cur_price + 5)}", f"adm:cty_quick:{cc}:{int(cur_price + 5)}"))
+
+    rows = []
+    if presets:
+        rows.append(presets[:4])
+    rows.append([B("✏️ Enter Custom ₹ Price", f"adm:cty_prompt:{cc}", style="success")])
+    if is_custom:
+        rows.append([B("🔄 Reset to Default (Remove Custom)", f"adm:cty_reset:{cc}", style="danger")])
+    rows.append([B("⬅️ Back to Countries", "adm:cty:0", style="primary"), B("🏠 Admin Home", "adm:home", style="primary")])
+
+    await edit(target, text, KB(*rows))
+
+
+@router.callback_query(F.data.startswith("adm:cty:"), IS_ADMIN)
+async def country_prices_page(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    page = int(cq.data.split(":")[2])
+    await render_country_prices(cq, page=page)
+
+
+@router.callback_query(F.data.startswith("adm:cty_edit:"), IS_ADMIN)
+async def country_edit_view(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    cc = cq.data.split(":")[2]
+    await render_country_edit(cq, cc)
+
+
+@router.callback_query(F.data.startswith("adm:cty_quick:"), IS_ADMIN)
+async def country_quick_set(cq: CallbackQuery):
+    _, _, cc, price_str = cq.data.split(":")
+    price = float(price_str)
+    await set_country_price(cc, price)
+    await cq.answer(f"✅ {cc} price set to ₹{price:g}!", show_alert=True)
+    await render_country_edit(cq, cc)
+
+
+@router.callback_query(F.data.startswith("adm:cty_reset:"), IS_ADMIN)
+async def country_reset(cq: CallbackQuery):
+    cc = cq.data.split(":")[2]
+    await set_country_price(cc, None)
+    await cq.answer(f"✅ {cc} reset to default pricing!", show_alert=True)
+    await render_country_edit(cq, cc)
+
+
+@router.callback_query(F.data == "adm:cty_reset_all", IS_ADMIN)
+async def country_reset_all_prompt(cq: CallbackQuery):
+    await cq.answer()
+    await edit(
+        cq,
+        f"⚠️ <b>Reset All Country Prices?</b>\n{SEP}\n"
+        "This will remove all custom country prices and return every country to the default Server 2 profit % formula.\n\n"
+        "Are you sure?",
+        KB(
+            [B("✅ Yes, Reset All", "adm:cty_reset_all_confirm", style="danger")],
+            [B("❌ Cancel", "adm:cty:0", style="primary")],
+        ),
+    )
+
+
+@router.callback_query(F.data == "adm:cty_reset_all_confirm", IS_ADMIN)
+async def country_reset_all_run(cq: CallbackQuery):
+    await reset_all_country_prices()
+    await cq.answer("✅ All country prices reset to default!", show_alert=True)
+    await render_country_prices(cq, page=0)
+
+
+@router.callback_query(F.data.startswith("adm:cty_prompt:"), IS_ADMIN)
+async def country_prompt(cq: CallbackQuery, state: FSMContext):
+    from lzt import _catalog_name, _catalog_base_cost
+    from flags import flag_for
+    from db import get_country_price
+    await cq.answer()
+    cc = cq.data.split(":")[2]
+    name = _catalog_name(cc)
+    flag = flag_for(cc)
+    base_inr = _catalog_base_cost(cc)
+    cur = await get_country_price(cc)
+    await state.set_state(Adm.cty_price)
+    await state.set_data({"cc": cc})
+    await edit(
+        cq,
+        f"✏️ <b>Set Price for {flag} {esc(name)} ({cc})</b>\n{SEP}\n"
+        f"• <b>Base Market Cost:</b> ₹{base_inr:g}\n"
+        f"• <b>Current Price:</b> ₹{cur or base_inr:g}\n\n"
+        "<i>Send the new selling price in ₹ INR:</i>\n"
+        "(Example: <code>25</code> or <code>30.5</code>)",
+        KB([B("❌ Cancel", f"adm:cty_edit:{cc}", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.cty_price), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def country_price_save(msg: Message, state: FSMContext):
+    data = await state.get_data()
+    cc = data.get("cc")
+    if not cc:
+        await state.clear()
+        return await msg.answer("❌ Session expired. Please open Admin Panel again.")
+    raw = msg.text.replace("₹", "").replace("$", "").strip()
+    try:
+        val = round(float(raw), 2)
+        if val <= 0 or val > 100000:
+            raise ValueError()
+    except Exception:
+        return await msg.answer("❌ Invalid price. Send a positive number (e.g. <code>25</code> or <code>35.5</code>).")
+    await state.clear()
+    await set_country_price(cc, val)
+    from lzt import _catalog_name
+    from flags import flag_for
+    name = _catalog_name(cc)
+    flag = flag_for(cc)
+    await msg.answer(
+        f"✅ <b>{flag} {esc(name)} ({cc})</b> price updated to <b>₹{val:g}</b>!\n"
+        f"<i>Accounts from this country will now sell at ₹{val:g}.</i>",
+        parse_mode="HTML",
+        reply_markup=KB(
+            [B("✏️ Edit This Country", f"adm:cty_edit:{cc}", style="primary"), B("🌍 All Countries", "adm:cty:0", style="success")],
+            [B("⚙️ Admin Panel", "adm:home", style="primary")],
+        ),
+    )
+
+
+@router.callback_query(F.data == "adm:cty_search", IS_ADMIN)
+async def country_search_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.cty_search)
+    await edit(
+        cq,
+        f"🔎 <b>Search Country to Change Price</b>\n{SEP}\n"
+        "<i>Send country code (e.g. <code>IN</code>, <code>US</code>) or name (e.g. <code>India</code>):</i>",
+        KB([B("⬅️ Back to Country Prices", "adm:cty:0", style="primary")]),
+    )
+
+
+@router.message(StateFilter(Adm.cty_search), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def country_search_run(msg: Message, state: FSMContext):
+    await state.clear()
+    await render_country_prices(msg, page=0, query=msg.text.strip())
+
+
+@router.callback_query(F.data == "adm:noop", IS_ADMIN)
+async def adm_noop(cq: CallbackQuery):
+    await cq.answer()
+
