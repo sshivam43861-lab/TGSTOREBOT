@@ -148,9 +148,14 @@ async def show_s2_menu(target, uid, page=0, query=None):
             label = f"{r['name'][:20]} · {fmt_short(r['my_price'])} ({r['stock']})"
             btns.append(B(label[:64], f"s2:country:{r['country_code']}"))
         kb_rows = chunk(btns, PER_ROW)
-        if pages > 1 and not query:
-            nums = [B(f"[{p + 1}]" if p == page else str(p + 1), f"tg:s2:{p}") for p in range(pages)]
-            kb_rows += chunk(nums, 8)
+        if pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(B("⬅️ Prev", f"tg:s2:{page - 1}"))
+            nav.append(B(f"{page + 1}/{pages}", "s2:noop"))
+            if page < pages - 1:
+                nav.append(B("Next ➡️", f"tg:s2:{page + 1}"))
+            kb_rows.append(nav)
         kb_rows.append([B("🔎 Search Country", "s2:search", style="primary"), B("🖥️ Server 1", "tg:s1:0", style="primary")])
         kb_rows.append([B("⬅️ Server List", "buy", style="primary"), B("🏠 Main Menu", "back_main", style="primary")])
         head = f"🔍 <b>Server 2 Search:</b> <code>{esc(query)}</code>" if query else "🌐 <b>Server 2 — Instant Accounts</b>"

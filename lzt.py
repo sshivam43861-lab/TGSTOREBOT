@@ -221,28 +221,26 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
 
 
 async def list_items(force=False):
-    now = time.time()
-    if False:
-        return _items_cache["rows"], None
     _, _, custom_rate = await get_lsz_config()
     pct = await profit_pct("s2")
     fx = await _fx_rates()
     raw_items = []
     top_cur = "rub"
-    for page in (1, 2):
+    for page in (1, 3):
         st, d = await request("GET", "/telegram", params={"order_by": "price_to_up", "page": page}, timeout=30)
         if st in (401, 403):
-            msg = _err_msg(d, "Invalid LSZ Market token")
-            await notify.alert_admins(f"🚨 <b>LSZ Market auth error:</b> <code>{msg}</code>", key="lsz:auth")
+            msg = _err_msg(d, "Invalid token")
             return None, msg
-        if st == 0 or d.get("errors"):
-            if _items_cache["rows"] is not None and page == 1:
-                return _items_cache["rows"], None
-            return None, _err_msg(d)
+        if st == 0 or not isinstance(d, dict) or d.get("errors"):
+            if page == 1:
+                return None, _err_msg(d)
+            break
         top_cur = str(d.get("currency") or top_cur).lower()
         batch = d.get("items") or []
+        if not batch:
+            break
         raw_items.extend(batch)
-        if not d.get("hasNextPage") or len(batch) < 20:
+        if len(batch) < 20 or not d.get("hasNextPage"):
             break
     out = []
     seen = set()
@@ -252,7 +250,6 @@ async def list_items(force=False):
             seen.add(norm["item_id"])
             out.append(norm)
     out.sort(key=lambda x: x["my_price"])
-    _items_cache.update(t=now, rows=out)
     return out, None
 
 
