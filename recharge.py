@@ -1,13 +1,14 @@
-"""Wallet recharge: Auto UPI (UTR verification) and Manual UPI (admin approval)."""
+"""Wallet recharge: Auto UPI (QR code generation) and Manual UPI (admin approval)."""
 import asyncio
 import re
+import urllib.parse
 from io import BytesIO
 from urllib.parse import quote
 from aiogram import Router, F
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, BufferedInputFile
+from aiogram.types import Message, CallbackQuery, BufferedInputFile, URLInputFile
 from config import BOT_TITLE, SUPPORT_LINK
 from db import get_settings, get_admins, is_admin, txns, users, utcnow
 import payments
@@ -17,9 +18,36 @@ from utils import B, KB, esc, fmt_curr, edit, normalize_support, SEP
 
 router = Router()
 
+class RC(StatesGroup):
+    auto_amount = State()
+    auto_utr = State()
+    claim_shot = State()
+    manual_amount = State()
+    manual_shot = State()
 
+async def _replace(cq, text=None, kb=None, photo=None):
+    msg = cq.message
+    try:
+        if photo:
+            await msg.delete()
+            return await msg.answer_photo(photo, caption=text, reply_markup=kb, parse_mode="HTML")
+        return await msg.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+        if photo:
+            return await msg.answer_photo(photo, caption=text, reply_markup=kb, parse_mode="HTML")
+        return await msg.answer(text, reply_markup=kb, parse_mode="HTML")
 
-# =============================== UPI QR GENERATOR ===============================
+def parse_amount(text):
+    try:
+        a = float(str(text or "").strip().replace("₹", "").replace(",", ""))
+        return round(a, 2) if a > 0 else None
+    except Exception:
+        return None
+
 @router.callback_query(F.data == "recharge")
 async def recharge_menu(cq: CallbackQuery, state: FSMContext):
     await state.clear()
@@ -34,8 +62,8 @@ async def recharge_menu(cq: CallbackQuery, state: FSMContext):
     await _replace(cq, text, KB([B("❌ Cancel", "back_main", style="danger")]))
 
 @router.message(StateFilter(RC.auto_amount), F.text, ~F.text.startswith("/"))
-async def recharge_amount(msg: Message, state: FSMContext):
-    amt = payments.parse_amount(msg.text)
+async def auto_amount(msg: Message, state: FSMContext):
+    amt = parse_amount(msg.text)
     if amt is None or amt <= 0 or amt > 1000000:
         return await msg.answer("❌ Enter a valid amount (e.g. 100).")
     await state.update_data(amount=amt)
@@ -43,7 +71,6 @@ async def recharge_amount(msg: Message, state: FSMContext):
     upi_id = s.get("AUTO_UPI_ID") or s.get("MANUAL_UPI_ID") or "sihagchoudhary1@fam"
     title = str(s.get("BOT_TITLE") or "TGSTORE")
     
-    import urllib.parse
     upi_uri = f"upi://pay?pa={upi_id}&pn={urllib.parse.quote(title)}&am={amt:.2f}&cu=INR"
     qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=320x320&data={urllib.parse.quote(upi_uri)}"
     
@@ -60,179 +87,60 @@ async def recharge_amount(msg: Message, state: FSMContext):
         [B("⬅️ Cancel", "recharge", style="primary")],
     )
     try:
-        from aiogram.types import URLInputFile
         await msg.answer_photo(URLInputFile(qr_url), caption=text, parse_mode="HTML", reply_markup=kb)
     except Exception:
         await msg.answer(f"{text}\n\nUPI Link: <code>{esc(upi_uri)}</code>", parse_mode="HTML", reply_markup=kb)
 
-class RC(StatesGroup):
-    auto_amount = State()
-    auto_utr = State()
-    claim_shot = State()
-    manual_amount = State()
-    manual_shot = State()
-
-
-async def _replace(cq, text=None, kb=None, photo=None):
-    """delete the old screen (it may be a photo) and send a fresh one"""
-    try:
-        await cq.message.delete()
-    except Exception:
-        pass
-    if photo is not None:
-        return await cq.message.answer_photo(photo, caption=text, reply_markup=kb, parse_mode="HTML")
-    return await cq.message.answer(text, reply_markup=kb, parse_mode="HTML")
-
-
-def make_qr(upi_id, amount):
-    import qrcode
-    link = f"upi://pay?pa={upi_id}&pn={quote(BOT_TITLE)}&am={amount:g}&cu=INR&tn=Wallet%20Recharge"
-    qr = qrcode.QRCode(box_size=10, border=3)
-    qr.add_data(link)
-    qr.make(fit=True)
-    bio = BytesIO()
-    qr.make_image(fill_color="black", back_color="white").convert("RGB").save(bio, "PNG")
-    return BufferedInputFile(bio.getvalue(), "pay.png")
-
-
-def parse_amount(text):
-    try:
-        v = float(text.strip().replace("₹", "").replace(",", ""))
-    except Exception:
-        return None
-    return round(v, 2) if v > 0 else None
-
-
-async def menu_view():
-    s = await get_settings()
-    auto = s["auto_upi_active"] and s["AUTO_UPI_ID"] and s["UTR_API_MAIL"] and s["UTR_API_PASS"]
-    manual = s["manual_upi_active"] and (s["MANUAL_UPI_ID"] or s["MANUAL_QR_FILE_ID"])
-    rows = []
-    if auto:
-        rows.append([B("⚡ Auto UPI (Instant)", "rc:auto", style="success")])
-    if manual:
-        rows.append([B("💳 Manual UPI", "rc:manual", style="primary")])
-    rows.append([B("⬅️ Main Menu", "back_main", style="primary")])
-    if not (auto or manual):
-        return "⚠️ <b>Recharge is currently unavailable.</b>\n<i>Please try again later.</i>", KB(*rows)
-    return f"💳 <b>Recharge Wallet</b>\n{SEP}\n<i>Select a payment method:</i>", KB(*rows)
-
-
-@router.callback_query(F.data == "recharge")
-async def recharge(cq: CallbackQuery, state: FSMContext):
-    await state.clear()
-    text, kb = await menu_view()
-    await cq.answer()
-    await _replace(cq, text, kb)
-
-
-# =============================== AUTO UPI ===============================
-@router.callback_query(F.data == "rc:auto")
-async def auto_start(cq: CallbackQuery, state: FSMContext):
-    await cq.answer()
-    await state.set_state(RC.auto_amount)
-    await _replace(
-        cq,
-        f"💰 <b>Enter the amount to add</b>\n<i>Minimum ₹{MIN_AUTO_UPI} · Maximum ₹{MAX_AUTO_UPI:,}</i>",
-        KB([B("⬅️ Back", "recharge", style="primary")]),
-    )
-
-
-@router.message(StateFilter(RC.auto_amount), F.text, ~F.text.startswith("/"))
-async def auto_amount(msg: Message, state: FSMContext):
-    amt = parse_amount(msg.text)
-    if amt is None or amt < MIN_AUTO_UPI or amt > MAX_AUTO_UPI:
-        return await msg.answer(f"❌ Enter a valid amount between ₹{MIN_AUTO_UPI} and ₹{MAX_AUTO_UPI:,}.")
-    s = await get_settings()
-    await state.clear()
-    await state.update_data(amount=amt)
-    cap = (
-        f"💳 <b>Pay ₹{amt:g}</b>\n{SEP}\n"
-        f"<blockquote>Scan the QR with any UPI app, or pay to:\n<code>{esc(s['AUTO_UPI_ID'])}</code></blockquote>\n"
-        f"⚠️ Pay <b>exactly ₹{amt:g}</b>, then press <b>I've Paid</b> and send your UTR."
-    )
-    await msg.answer_photo(
-        make_qr(s["AUTO_UPI_ID"], amt),
-        caption=cap,
-        parse_mode="HTML",
-        reply_markup=KB([B("✅ I've Paid", "rc:paid", style="success")], [B("❌ Cancel", "recharge", style="danger")]),
-    )
-
-
-@router.callback_query(F.data.in_({"rc:paid", "rc:retry"}))
-async def ask_utr(cq: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    if not data.get("amount"):
-        return await cq.answer("⌛ Session expired. Start the recharge again.", show_alert=True)
-    await cq.answer()
+@router.callback_query(F.data == "rc:utr")
+async def utr_prompt(cq: CallbackQuery, state: FSMContext):
     await state.set_state(RC.auto_utr)
-    await _replace(
-        cq,
-        "🧾 <b>Send your 12-digit UTR</b> (or the FMP… transaction ID) of the payment you just made.",
-        KB([B("❌ Cancel", "recharge", style="danger")]),
-    )
-
-
-def _not_found_kb():
-    rows = [[B("🔄 Try Again", "rc:retry")], [B("I Already Paid", "rc:already")]]
-    sup = normalize_support(SUPPORT_LINK)
-    if sup:
-        rows.append([B("Contact Support", url=sup)])
-    rows.append([B("⬅️ Back", "recharge", style="primary")])
-    return KB(*rows)
-
+    await _replace(cq, "💬 <b>Send your UTR / UPI Reference Number</b> (12 digits):", KB([B("❌ Cancel", "recharge", style="danger")]))
 
 @router.message(StateFilter(RC.auto_utr), F.text, ~F.text.startswith("/"))
-async def got_utr(msg: Message, state: FSMContext):
+async def auto_utr(msg: Message, state: FSMContext):
     data = await state.get_data()
     amt = data.get("amount")
-    utr = payments.clean_id(msg.text)
     if not amt:
         await state.clear()
         return await msg.answer("⌛ Session expired. Start the recharge again.")
-    if not (re.fullmatch(r"\d{12}", utr) or re.fullmatch(r"FMP[A-Z0-9]{6,40}", utr)):
-        return await msg.answer("❌ Invalid. Send the 12-digit UTR (digits only) or the FMP… transaction ID.")
-    if await payments.id_in_use([utr]):
-        return await msg.answer(
-            "❌ <b>This UTR was already used.</b>",
-            parse_mode="HTML",
-            reply_markup=KB([B("⬅️ Back", "recharge", style="primary")]),
-        )
-    wait = await msg.answer("🔎 <i>Verifying your payment… this can take up to a minute.</i>", parse_mode="HTML")
-    status, res = "notfound", None
-    for i in range(VERIFY_ATTEMPTS):
-        status, res = await payments.utr_lookup(utr, amt)
+    utr = payments.clean_id(msg.text)
+    if not utr or len(utr) < 6:
+        return await msg.answer("❌ Invalid UTR. Send the 12-digit transaction reference number.")
+    
+    dup = await txns.find_one({"utr": utr, "status": "approved"})
+    if dup:
+        return await msg.answer("❌ This UTR has already been used.")
+
+    wait = await msg.answer("⏳ <i>Verifying payment with bank... Please wait 10s</i>", parse_mode="HTML")
+    for attempt in range(VERIFY_ATTEMPTS):
+        status, res = await payments.verify_utr(amt, utr)
         if status == "found":
-            break
-        if i < VERIFY_ATTEMPTS - 1:
-            await asyncio.sleep(VERIFY_GAP)
-    if status == "found":
-        r, bal = await payments.auto_upi_credit(msg.from_user.id, msg.from_user.username, msg.from_user.full_name, amt, utr, res)
-        if r == "ok":
-            await state.clear()
-            await log_event(
-                f"💳 <b>Auto UPI Deposit</b>\n"
-                f"• <b>User:</b> {esc(msg.from_user.full_name)} (<code>{msg.from_user.id}</code>)\n"
-                f"• <b>Amount:</b> {fmt_curr(amt)}\n"
-                f"• <b>UTR:</b> <code>{esc(utr)}</code>"
-            )
-            return await edit(
-                wait,
-                f"✅ <b>Payment received!</b>\n{SEP}\n<b>Added:</b> {fmt_curr(amt)}\n<b>New balance:</b> {fmt_curr(bal)}",
-                KB([B("🏠 Main Menu", "back_main", style="primary")]),
-            )
-        if r == "claimed":
-            await state.clear()
-            return await edit(wait, "❌ <b>This payment was already credited.</b>", KB([B("⬅️ Back", "recharge", style="primary")]))
-        return await edit(wait, "⚠️ <b>Something went wrong while crediting.</b> Please contact support.", _not_found_kb())
+            r, bal = await payments.auto_upi_credit(msg.from_user.id, msg.from_user.username, msg.from_user.full_name, amt, utr, res)
+            if r == "ok":
+                await state.clear()
+                await log_event(
+                    f"💳 <b>Auto UPI Deposit</b>\n"
+                    f"• <b>User:</b> {esc(msg.from_user.full_name)} (<code>{msg.from_user.id}</code>)\n"
+                    f"• <b>Amount:</b> {fmt_curr(amt)}\n"
+                    f"• <b>UTR:</b> <code>{esc(utr)}</code>"
+                )
+                return await edit(
+                    wait,
+                    f"✅ <b>Payment received!</b>\n{SEP}\n<b>Added:</b> {fmt_curr(amt)}\n<b>New balance:</b> {fmt_curr(bal)}",
+                    KB([B("🏠 Main Menu", "back_main", style="primary")]),
+                )
+            if r == "claimed":
+                await state.clear()
+                return await edit(wait, "❌ <b>This payment was already credited.</b>", KB([B("⬅️ Back", "recharge", style="primary")]))
+            return await edit(wait, "⚠️ <b>Something went wrong while crediting.</b>", KB([B("⬅️ Back", "recharge", style="primary")]))
+        await asyncio.sleep(VERIFY_GAP)
+    
     await state.update_data(utr=utr)
     await edit(
         wait,
-        "❌ <b>Payment not found yet.</b>\n<i>Bank updates can take a minute. Try again, or if you have already paid "
-        "tap <b>I Already Paid</b> to send a screenshot for manual check.</i>",
-        _not_found_kb(),
+        "❌ <b>Payment not found yet.</b>\n<i>Bank updates can take a minute. Try again, or send a screenshot.</i>",
+        KB([B("📸 Send Screenshot", "rc:already"), B("⬅️ Back", "recharge", style="primary")]),
     )
-
 
 @router.callback_query(F.data == "rc:already")
 async def already_paid(cq: CallbackQuery, state: FSMContext):
@@ -247,40 +155,8 @@ async def already_paid(cq: CallbackQuery, state: FSMContext):
         KB([B("❌ Cancel", "recharge", style="danger")]),
     )
 
-
-# =============================== MANUAL UPI ===============================
-@router.callback_query(F.data == "rc:manual")
-async def manual_start(cq: CallbackQuery, state: FSMContext):
-    s = await get_settings()
-    await cq.answer()
-    cap = (
-        f"💳 <b>Manual UPI Payment</b>\n{SEP}\n"
-        + (f"<blockquote>Pay to UPI ID:\n<code>{esc(s['MANUAL_UPI_ID'])}</code></blockquote>\n" if s["MANUAL_UPI_ID"] else "")
-        + "After paying, press <b>Deposit Done</b> and send the amount + screenshot."
-    )
-    kb = KB([B("✅ Deposit Done", "rc:mdone", style="success")], [B("⬅️ Back", "recharge", style="primary")])
-    await _replace(cq, cap, kb, photo=s["MANUAL_QR_FILE_ID"] or None)
-
-
-@router.callback_query(F.data == "rc:mdone")
-async def manual_done(cq: CallbackQuery, state: FSMContext):
-    await cq.answer()
-    await state.set_state(RC.manual_amount)
-    await _replace(cq, "💰 <b>Enter the amount you paid</b> (numbers only, e.g. 200)", KB([B("❌ Cancel", "recharge", style="danger")]))
-
-
-@router.message(StateFilter(RC.manual_amount), F.text, ~F.text.startswith("/"))
-async def manual_amount(msg: Message, state: FSMContext):
-    amt = parse_amount(msg.text)
-    if amt is None or amt > 1000000:
-        return await msg.answer("❌ Enter a valid amount.")
-    await state.update_data(amount=amt)
-    await state.set_state(RC.manual_shot)
-    await msg.answer(f"📸 <b>Now send the payment screenshot</b> for {fmt_curr(amt)}.", parse_mode="HTML")
-
-
-# ===================== screenshot -> admin approval (both flows) =====================
-async def _submit(msg: Message, state: FSMContext, method):
+@router.message(StateFilter(RC.claim_shot, RC.manual_shot), F.photo)
+async def claim_shot(msg: Message, state: FSMContext):
     data = await state.get_data()
     amt = data.get("amount")
     if not amt:
@@ -293,7 +169,7 @@ async def _submit(msg: Message, state: FSMContext, method):
         "username": msg.from_user.username,
         "full_name": msg.from_user.full_name,
         "amount": float(amt),
-        "method": method,
+        "method": "auto_upi_claim",
         "utr": utr or None,
         "screenshot": photo,
         "status": "pending",
@@ -302,7 +178,7 @@ async def _submit(msg: Message, state: FSMContext, method):
     await state.clear()
     tid = str(res.inserted_id)
     cap = (
-        f"💳 <b>New {'Manual' if method == 'manual_upi' else 'Auto-UPI claim'} payment</b>\n{SEP}\n"
+        f"💳 <b>New UPI payment claim</b>\n{SEP}\n"
         f"<b>User:</b> {esc(msg.from_user.full_name)} (<code>{msg.from_user.id}</code>)\n"
         f"<b>Amount:</b> {fmt_curr(amt)}\n" + (f"<b>UTR:</b> <code>{esc(utr)}</code>\n" if utr else "")
     )
@@ -313,28 +189,10 @@ async def _submit(msg: Message, state: FSMContext, method):
         except Exception:
             pass
     await msg.answer(
-        "✅ <b>Request submitted.</b>\nAn admin will verify your payment shortly. You will be notified.",
+        "✅ <b>Request submitted.</b>\nAn admin will verify your payment shortly.",
         parse_mode="HTML",
         reply_markup=KB([B("🏠 Main Menu", "back_main", style="primary")]),
     )
-
-
-@router.message(StateFilter(RC.manual_shot), F.photo)
-async def manual_shot(msg: Message, state: FSMContext):
-    await _submit(msg, state, "manual_upi")
-
-
-@router.message(StateFilter(RC.claim_shot), F.photo)
-async def claim_shot(msg: Message, state: FSMContext):
-    await _submit(msg, state, "auto_upi_claim")
-
-
-@router.message(StateFilter(RC.manual_shot, RC.claim_shot), ~F.photo)
-async def need_photo(msg: Message):
-    if msg.text and msg.text.startswith("/"):
-        return
-    await msg.answer("📸 Please send the payment <b>screenshot as a photo</b>.", parse_mode="HTML")
-
 
 @router.callback_query(F.data.startswith("rc:ok:") | F.data.startswith("rc:no:"))
 async def decide(cq: CallbackQuery):
@@ -347,36 +205,13 @@ async def decide(cq: CallbackQuery):
         if st == "ok":
             await cq.answer("Approved")
             try:
-                await cq.message.edit_caption(
-                    caption=(cq.message.caption or "") + f"\n\n✅ <b>Approved</b> by {cq.from_user.id}",
-                    parse_mode="HTML",
-                    reply_markup=None,
-                )
+                await cq.message.edit_caption(caption=(cq.message.caption or "") + f"\n\n✅ <b>Approved</b> by {cq.from_user.id}", parse_mode="HTML", reply_markup=None)
             except Exception:
                 pass
             u = await users.find_one({"_id": txn["user_id"]}) or {}
-            await log_event(
-                f"✅ <b>Manual Deposit Approved</b>\n"
-                f"• <b>User ID:</b> <code>{txn['user_id']}</code>\n"
-                f"• <b>Amount:</b> {fmt_curr(txn['amount'])}"
-            )
+            await log_event(f"✅ <b>Deposit Approved</b>\n• <b>User ID:</b> <code>{txn['user_id']}</code>\n• <b>Amount:</b> {fmt_curr(txn['amount'])}")
             try:
-                await bot.send_message(
-                    txn["user_id"],
-                    f"✅ <b>Payment approved!</b>\n{fmt_curr(txn['amount'])} added. "
-                    f"New balance: {fmt_curr(u.get('balance', 0))}",
-                    parse_mode="HTML",
-                )
-            except Exception:
-                pass
-        elif st == "dup_utr":
-            await cq.answer("❌ This UTR was already used - request declined.", show_alert=True)
-            try:
-                await cq.message.edit_caption(
-                    caption=(cq.message.caption or "") + "\n\n❌ <b>Declined (duplicate UTR)</b>",
-                    parse_mode="HTML",
-                    reply_markup=None,
-                )
+                await bot.send_message(txn["user_id"], f"✅ <b>Payment approved!</b>\n{fmt_curr(txn['amount'])} added.", parse_mode="HTML")
             except Exception:
                 pass
         else:
@@ -387,19 +222,10 @@ async def decide(cq: CallbackQuery):
         return await cq.answer("Already handled.", show_alert=True)
     await cq.answer("Declined")
     try:
-        await cq.message.edit_caption(
-            caption=(cq.message.caption or "") + f"\n\n❌ <b>Declined</b> by {cq.from_user.id}",
-            parse_mode="HTML",
-            reply_markup=None,
-        )
+        await cq.message.edit_caption(caption=(cq.message.caption or "") + f"\n\n❌ <b>Declined</b> by {cq.from_user.id}", parse_mode="HTML", reply_markup=None)
     except Exception:
         pass
     try:
-        await bot.send_message(
-            txn["user_id"],
-            f"❌ <b>Your payment of {fmt_curr(txn['amount'])} was declined.</b>\n"
-            "If you think this is a mistake, contact support.",
-            parse_mode="HTML",
-        )
+        await bot.send_message(txn["user_id"], f"❌ <b>Your payment of {fmt_curr(txn['amount'])} was declined.</b>", parse_mode="HTML")
     except Exception:
         pass
