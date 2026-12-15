@@ -18,6 +18,53 @@ from utils import B, KB, esc, fmt_curr, edit, normalize_support, SEP
 router = Router()
 
 
+
+# =============================== UPI QR GENERATOR ===============================
+@router.callback_query(F.data == "recharge")
+async def recharge_menu(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    s = await get_settings()
+    upi_id = s.get("AUTO_UPI_ID") or s.get("MANUAL_UPI_ID") or "sihagchoudhary1@fam"
+    text = (
+        f"💳 <b>Deposit Funds via UPI QR</b>\n{SEP}\n"
+        f"• UPI ID: <code>{esc(upi_id)}</code>\n\n"
+        "<i>Send the amount you want to deposit (e.g. <code>100</code>, <code>500</code>):</i>"
+    )
+    await state.set_state(RC.auto_amount)
+    await _replace(cq, text, KB([B("❌ Cancel", "back_main", style="danger")]))
+
+@router.message(StateFilter(RC.auto_amount), F.text, ~F.text.startswith("/"))
+async def recharge_amount(msg: Message, state: FSMContext):
+    amt = payments.parse_amount(msg.text)
+    if amt is None or amt <= 0 or amt > 1000000:
+        return await msg.answer("❌ Enter a valid amount (e.g. 100).")
+    await state.update_data(amount=amt)
+    s = await get_settings()
+    upi_id = s.get("AUTO_UPI_ID") or s.get("MANUAL_UPI_ID") or "sihagchoudhary1@fam"
+    title = str(s.get("BOT_TITLE") or "TGSTORE")
+    
+    import urllib.parse
+    upi_uri = f"upi://pay?pa={upi_id}&pn={urllib.parse.quote(title)}&am={amt:.2f}&cu=INR"
+    qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=320x320&data={urllib.parse.quote(upi_uri)}"
+    
+    text = (
+        f"💳 <b>Scan &amp; Pay via UPI QR</b>\n{SEP}\n"
+        f"• <b>Amount:</b> <b>{fmt_curr(amt)}</b>\n"
+        f"• <b>UPI ID:</b> <code>{esc(upi_id)}</code>\n\n"
+        "<i>1. Scan the QR code with GPay, PhonePe, or Paytm.\n"
+        "2. Pay exactly <b>{fmt_curr(amt)}</b>.\n"
+        "3. After payment, click <b>I Have Paid</b> to enter UTR or send a screenshot.</i>"
+    )
+    kb = KB(
+        [B("✅ I Have Paid (Enter UTR)", "rc:utr"), B("📸 Send Screenshot", "rc:already")],
+        [B("⬅️ Cancel", "recharge", style="primary")],
+    )
+    try:
+        from aiogram.types import URLInputFile
+        await msg.answer_photo(URLInputFile(qr_url), caption=text, parse_mode="HTML", reply_markup=kb)
+    except Exception:
+        await msg.answer(f"{text}\n\nUPI Link: <code>{esc(upi_uri)}</code>", parse_mode="HTML", reply_markup=kb)
+
 class RC(StatesGroup):
     auto_amount = State()
     auto_utr = State()
