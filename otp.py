@@ -573,16 +573,90 @@ async def open_whatsapp(cq: CallbackQuery, state: FSMContext):
     if not await service_on("wa"):
         return await cq.answer("⚠️ WhatsApp is under maintenance. Please try again later!", show_alert=True)
     await cq.answer()
-    cat = await s3_catalog()
-    sid = find_service(cat or {}, "WhatsApp")
-    if not sid:
-        return await edit(
-            cq,
-            "❌ WhatsApp is not available right now. Please try again later.",
-            KB([B("⬅️ Back", "back_main")]),
-        )
-    await edit(cq, "⏳ <i>Opening WhatsApp…</i>")
-    await render_countries(cq, sid, 0, full=True)
+    from db import wa_stock
+    unsold = await wa_stock.find({"sold": {"$ne": True}}).to_list(200)
+    grouped = {}
+    for item in unsold:
+        country = str(item.get("country") or "Other").strip()
+        price = round(float(item.get("price") or 0), 2)
+        key = (country.lower(), price)
+        if key not in grouped:
+            grouped[key] = {
+                "name": country,
+                "my_price": price,
+                "stock": 0,
+                "country_key": country,
+            }
+        grouped[key]["stock"] += 1
+    rows = list(grouped.values())
+    bal = fmt_curr(await get_balance(cq.from_user.id))
+    if not rows:
+        # Fallback to Server 3 API if no manual stock
+        cat = await s3_catalog()
+        sid = find_service(cat or {}, "WhatsApp")
+        if not sid:
+            return await edit(cq, "❌ WhatsApp is not available right now. Please try again later.", KB([B("⬅️ Back", "back_main")]))
+        await edit(cq, "⏳ <i>Opening WhatsApp API…</i>")
+        return await render_countries(cq, sid, 0, full=True)
+
+    btns = []
+    for r in rows:
+        label = f"{r['name']} · {fmt_short(r['my_price'])} ({r['stock']} left)"
+        btns.append(B(label[:64], f"wa:country:{r['country_key']}:{r['my_price']}"))
+    kb_rows = chunk(btns, 2)
+    kb_rows.append([B("⬅️ Back", "back_main", style="primary")])
+    await edit(
+        cq,
+        f"💬 <b>WhatsApp Accounts Stock</b>\n{LINE}\n"
+        f"💰 <b>Your Balance:</b> {bal}\n{LINE}\n"
+        "<i>Select country to purchase verified WhatsApp account:</i>",
+        KB(*kb_rows),
+    )
+
+@router.callback_query(F.data.startswith("wa:country:"))
+async def wa_country_buy(cq: CallbackQuery):
+    if not await service_on("wa"):
+        return await cq.answer("⚠️ WhatsApp is under maintenance.", show_alert=True)
+    _, _, ckey, price_str = cq.data.split(":", 3)
+    price = float(price_str)
+    from db import wa_stock, orders, charge, refund, utcnow
+    bal = await get_balance(cq.from_user.id)
+    if bal < price:
+        return await cq.answer(f"❌ Insufficient balance! Need {fmt_short(price - bal)} more.", show_alert=True)
+    
+    acc = await wa_stock.find_one_and_update(
+        {"country": ckey, "price": price, "sold": {"$ne": True}},
+        {"$set": {"sold": True, "sold_to": cq.from_user.id, "sold_at": utcnow()}},
+    )
+    if not acc:
+        return await cq.answer("❌ Stock just sold out!", show_alert=True)
+
+    if not await charge(cq.from_user.id, price):
+        await wa_stock.update_one({"_id": acc["_id"]}, {"$set": {"sold": False}})
+        return await cq.answer("❌ Charge failed.", show_alert=True)
+
+    order = {
+        "user_id": cq.from_user.id,
+        "type": "wa",
+        "title": f"WhatsApp · {acc['country']}",
+        "number": acc["number"],
+        "details": acc.get("details") or "",
+        "price": price,
+        "date": utcnow(),
+    }
+    await orders.insert_one(order)
+    from notify import log_number_purchased
+    await log_number_purchased(cq.from_user.id, "WhatsApp Account", acc["country"], acc["number"], price)
+
+    await edit(
+        cq,
+        f"<pre>✅ WhatsApp Account Purchased!</pre>\n{LINE}\n"
+        f"<b>🌍 Country:</b> {esc(acc['country'])}\n"
+        f"<b>📞 Number:</b> <code>{esc(acc['number'])}</code>\n"
+        f"<b>🔑 Details / Session:</b>\n<code>{esc(acc.get('details') or 'N/A')}</code>\n{LINE}\n"
+        f"<b>🏷️ Price:</b> {fmt_short(price)}",
+        KB([B("📋 Copy Number", copy=acc["number"]), B("📋 Copy Details", copy=acc.get("details") or "")], [B("🏠 Main Menu", "back_main", style="primary")]),
+    )
 
 
 # ===================== background worker: OTP delivery / timeout / refunds =====================

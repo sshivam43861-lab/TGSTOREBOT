@@ -83,7 +83,8 @@ async def home(target):
         [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
         [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
         [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
-        [B("📥 Server 1 · TG Stock", "adm:stock"), B("🌐 Server 2 · LSZ Market", "adm:lsz")],
+        [B("📥 Server 1 · TG Stock", "adm:stock"), B("💬 Server 3 · WA Stock", "adm:wastock")],
+        [B("🌐 Server 2 · Marketplace", "adm:lsz")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
     )
     await edit(target, text, kb)
@@ -101,7 +102,8 @@ async def admin_cmd(msg: Message, state: FSMContext):
             [B("💳 Payments", "adm:pay"), B("📢 Broadcast", "adm:bc")],
         [B("🔐 Force Join", "adm:fjoin"), B("🪵 Logger Channels", "adm:logs")],
         [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
-        [B("📥 Server 1 · TG Stock", "adm:stock"), B("🌐 Server 2 · LSZ Market", "adm:lsz")],
+        [B("📥 Server 1 · TG Stock", "adm:stock"), B("💬 Server 3 · WA Stock", "adm:wastock")],
+        [B("🌐 Server 2 · Marketplace", "adm:lsz")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
         ),
     )
@@ -1282,3 +1284,98 @@ async def lsz_rate_save(msg: Message, state: FSMContext):
         parse_mode="HTML",
         reply_markup=KB([B("🌐 LSZ Market Settings", "adm:lsz", style="primary")]),
     )
+
+# ============================== WhatsApp Stock (Server 3) ==============================
+
+class WAAdmState(StatesGroup):
+    wa_country = State()
+    wa_price = State()
+    wa_phone = State()
+    wa_details = State()
+
+@router.callback_query(F.data == "adm:wastock", IS_ADMIN)
+async def wastock_menu(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    from db import wa_stock
+    unsold = await wa_stock.find({"sold": {"$ne": True}}).to_list(500)
+    counts = {}
+    for item in unsold:
+        c = f"{item.get('country', 'Other')} (₹{float(item.get('price') or 0):g})"
+        counts[c] = counts.get(c, 0) + 1
+    lines = [f"• <b>{esc(k)}:</b> {v} left" for k, v in counts.items()] if counts else ["<i>No manual WhatsApp accounts added yet.</i>"]
+    await edit(
+        cq,
+        f"💬 <b>Server 3 — WhatsApp Account Stock ({len(unsold)} total)</b>\n{SEP}\n" + "\n".join(lines),
+        KB(
+            [B("➕ Add WhatsApp Account", "adm:wastadd", style="success")],
+            [B("🗑 Clear All Unsold WA Stock", "adm:wastclr", style="danger")] if unsold else [],
+            [B("⬅️ Back", "adm:home", style="primary")],
+        ),
+    )
+
+@router.callback_query(F.data == "adm:wastadd", IS_ADMIN)
+async def wastadd_start(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(WAAdmState.wa_country)
+    await edit(
+        cq,
+        f"💬 <b>Add WhatsApp Account (1/4)</b>\n{SEP}\n"
+        "Send the <b>Country Name</b> (with flag if you want):\n"
+        "<i>Example: <code>India 🇮🇳</code> or <code>Indonesia 🇮🇩</code></i>",
+        KB([B("❌ Cancel", "adm:wastock", style="danger")]),
+    )
+
+@router.message(StateFilter(WAAdmState.wa_country), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def wastadd_country(msg: Message, state: FSMContext):
+    await state.update_data(wa_country=msg.text.strip()[:40])
+    await state.set_state(WAAdmState.wa_price)
+    await msg.answer("💰 <b>Step 2/4:</b> Send the selling price in ₹ (example: <code>30</code>):", parse_mode="HTML")
+
+@router.message(StateFilter(WAAdmState.wa_price), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def wastadd_price(msg: Message, state: FSMContext):
+    try:
+        price = round(float(msg.text.strip().replace("₹", "")), 2)
+        assert price > 0
+    except Exception:
+        return await msg.answer("❌ Send a valid price greater than 0.")
+    await state.update_data(wa_price=price)
+    await state.set_state(WAAdmState.wa_phone)
+    await msg.answer("📞 <b>Step 3/4:</b> Send the WhatsApp <b>Phone Number</b>:\n<i>Example: <code>+628123456789</code></i>", parse_mode="HTML")
+
+@router.message(StateFilter(WAAdmState.wa_phone), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def wastadd_phone(msg: Message, state: FSMContext):
+    await state.update_data(wa_phone=msg.text.strip())
+    await state.set_state(WAAdmState.wa_details)
+    await msg.answer("📝 <b>Step 4/4:</b> Send Account Details / Session / 2FA / Instructions:", parse_mode="HTML")
+
+@router.message(StateFilter(WAAdmState.wa_details), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def wastadd_save(msg: Message, state: FSMContext):
+    d = await state.get_data()
+    await state.clear()
+    from db import wa_stock
+    await wa_stock.insert_one({
+        "country": d["wa_country"],
+        "price": d["wa_price"],
+        "number": d["wa_phone"],
+        "details": msg.text.strip(),
+        "sold": False,
+        "added_by": msg.from_user.id,
+        "created_at": utcnow(),
+    })
+    await msg.answer(
+        f"✅ <b>WhatsApp Account Added to Stock!</b>\n{SEP}\n"
+        f"• <b>Country:</b> {esc(d['wa_country'])}\n"
+        f"• <b>Number:</b> <code>{esc(d['wa_phone'])}</code>\n"
+        f"• <b>Price:</b> {fmt_curr(d['wa_price'])}\n\n"
+        "<i>Users can now buy this WhatsApp account instantly from the bot.</i>",
+        parse_mode="HTML",
+        reply_markup=KB([B("💬 WA Stock", "adm:wastock", style="primary")]),
+    )
+
+@router.callback_query(F.data == "adm:wastclr", IS_ADMIN)
+async def wastclr_all(cq: CallbackQuery):
+    from db import wa_stock
+    await wa_stock.delete_many({"sold": {"$ne": True}})
+    await cq.answer("All unsold WhatsApp stock cleared", show_alert=True)
+    await wastock_menu(cq, None)
