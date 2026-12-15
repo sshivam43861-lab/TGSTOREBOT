@@ -164,6 +164,15 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
     cc = _extract_country_code(item)
     cname = country_name_for(cc)
     flag = flag_for(cc if len(cc) == 2 else cname)
+
+    title_lower = str(item.get("title_en") or item.get("title") or "").lower()
+    is_prem = bool(item.get("telegram_premium")) or "premium" in title_lower
+    has_star = "star" in title_lower or "⭐" in str(item.get("title") or "")
+    is_spam = bool(item.get("telegram_spam_block")) or "spam" in title_lower or "spamblock" in title_lower
+    is_old = "old" in title_lower or "year" in title_lower or "20" in title_lower or "aged" in title_lower
+    is_reseller = "reseller" in title_lower or "shop" in title_lower or "store" in title_lower
+    is_autolog = "autolog" in title_lower or "logger" in title_lower or "auto" in title_lower or "autoreg" in title_lower
+
     return {
         "item_id": int(iid),
         "title": str(item.get("title_en") or item.get("title") or "Telegram Account").strip(),
@@ -175,8 +184,12 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
         "inr_cost": round(inr_cost, 2),
         "my_price": sell_inr,
         "has_2fa": bool(item.get("telegram_password")),
-        "spam_block": bool(item.get("telegram_spam_block")),
-        "premium": bool(item.get("telegram_premium")),
+        "spam_block": is_spam,
+        "premium": is_prem,
+        "star": has_star,
+        "old": is_old,
+        "reseller": is_reseller,
+        "autolog": is_autolog,
     }
 
 

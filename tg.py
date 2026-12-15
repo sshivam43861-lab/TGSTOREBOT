@@ -421,7 +421,9 @@ async def s2_search_run(msg: Message, state: FSMContext):
 async def s2_country_items(cq: CallbackQuery):
     if not await gate(cq):
         return
-    cc = cq.data.split(":", 2)[2].upper()
+    parts = cq.data.split(":")
+    cc = parts[2].upper()
+    cat = parts[3] if len(parts) > 3 else "all"
     await cq.answer()
     await edit(cq, "⏳ <i>Fetching live Server 2 listings...</i>")
     items, err = await lzt.items_for_country(cc)
@@ -429,24 +431,53 @@ async def s2_country_items(cq: CallbackQuery):
         return await edit(cq, f"⚠️ <b>Could not load listings:</b> {esc(err)}", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
     if not items:
         return await edit(cq, "📭 <b>Out of stock for this country right now.</b>", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
+    
+    # Filter by category
+    filtered = []
+    for it in items:
+        if cat == "nonspam" and it["spam_block"]: continue
+        if cat == "spam" and not it["spam_block"]: continue
+        if cat == "premium" and not it["premium"]: continue
+        if cat == "star" and not it["star"]: continue
+        if cat == "old" and not it["old"]: continue
+        if cat == "reseller" and not it["reseller"]: continue
+        if cat == "autolog" and not it["autolog"]: continue
+        filtered.append(it)
+
     cheapest = items[0]
     bal = fmt_curr(await get_balance(cq.from_user.id))
+    
     kb_rows = [
         [B(f"⚡ Instant Buy Cheapest · {fmt_short(cheapest['my_price'])}", f"s2:quick:{cc}", style="success")],
     ]
-    for it in items[:8]:
+    # Filter buttons row
+    def _c(name, key):
+        return B(f"{'✅ ' if cat == key else ''}{name}", f"s2:country:{cc}:{key}", style="success" if cat == key else "primary")
+    
+    kb_rows.append([_c("All", "all"), _c("Non-Spam", "nonspam"), _c("Spam", "spam")])
+    kb_rows.append([_c("Premium", "premium"), _c("Star ⭐", "star"), _c("Old 📅", "old")])
+    kb_rows.append([_c("Reseller", "reseller"), _c("AutoLogger", "autolog")])
+
+    display_items = filtered if cat != "all" else items
+    for it in display_items[:8]:
         sec = "🔐 2FA" if it["has_2fa"] else "🔓 No 2FA"
-        prem = " ⭐" if it["premium"] else ""
-        spam = " ⚠️Spam" if it["spam_block"] else ""
-        lbl = f"{fmt_short(it['my_price'])} · {sec}{prem}{spam}"
+        tags = []
+        if it["premium"]: tags.append("Prem")
+        if it["star"]: tags.append("⭐")
+        if it["spam_block"]: tags.append("Spam")
+        if it["old"]: tags.append("Old")
+        if it["reseller"]: tags.append("Reseller")
+        if it["autolog"]: tags.append("AutoLog")
+        tag_str = " · " + " ".join(tags) if tags else ""
+        lbl = f"{fmt_short(it['my_price'])} · {sec}{tag_str}"
         kb_rows.append([B(lbl[:64], f"s2:item:{it['item_id']}")])
-    kb_rows.append([B("🔄 Refresh", f"s2:country:{cc}"), B("⬅️ Back", "tg:s2:0", style="primary")])
+
+    kb_rows.append([B("🔄 Refresh", f"s2:country:{cc}:{cat}"), B("⬅️ Back", "tg:s2:0", style="primary")])
     text = (
         f"🌐 <b>Server 2 · {cheapest['flag']} {esc(cheapest['country_name'])}</b>\n{LINE}\n"
         f"💰 <b>Your Balance:</b> {bal}\n"
-        f"📦 <b>Available:</b> {len(items)} account(s)\n"
-        f"🏷️ <b>Starting at:</b> {fmt_short(cheapest['my_price'])}\n{LINE}\n"
-        "<i>Tap Instant Buy for the cheapest account, or pick a specific listing below:</i>"
+        f"📦 <b>Showing:</b> <code>{cat.upper()}</code> ({len(filtered)} / {len(items)} available)\n{LINE}\n"
+        "<i>Select category filter or pick an account below:</i>"
     )
     await edit(cq, text, KB(*kb_rows))
 
