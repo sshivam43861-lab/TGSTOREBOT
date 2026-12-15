@@ -182,7 +182,7 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
 
 async def list_items(force=False):
     now = time.time()
-    if not force and _items_cache["rows"] is not None and now - _items_cache["t"] < 25:
+    if False:
         return _items_cache["rows"], None
     _, _, custom_rate = await get_lsz_config()
     pct = await profit_pct("s2")

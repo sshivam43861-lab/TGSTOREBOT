@@ -444,7 +444,7 @@ DEFAULTS = {
     "tg_api_id": API_ID,
     "tg_api_hash": API_HASH,
     "lsz_api_url": LSZ_API_URL,
-    "lsz_api_token": LSZ_API_TOKEN,
+    "lsz_api_token": LSZ_API_TOKEN or "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzUxMiJ9.eyJzdWIiOjEwNzI3MzA5LCJpc3MiOiJsenQiLCJpYXQiOjE3OTczNTA2MTQsImp0aSI6IjEwNTY3MDciLCJzY29wZSI6ImJhc2ljIHJlYWQgcG9zdCBjb252ZXJzYXRlIHBheW1lbnQgaW52b2ljZSBjaGF0Ym94IG1hcmtldCIsImV4cCI6MTk1NTAzMDYxNH0.tns74-EQUS1sZrOdqEAauEwT8WhRLqLevjs6ZWCMpkQWs6zGf1gXP7O-2LHNlYzivUJJs5FVvOKpzmR9rimHeG0pwbhchAQnE2HUFu2GUDgh0zOlshPumqmlm3-O9zw9UQJEdl8GCCR4gaTkTtebNfF4D3bVKcb0bgCAmdRSJ2Q",
     "lsz_inr_rate": LSZ_INR_RATE,
 }
 
