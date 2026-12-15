@@ -141,13 +141,14 @@ async def show_s2_menu(target, uid, page=0, query=None):
                     f"❌ <b>No Server 2 countries found for:</b> <code>{esc(query)}</code>",
                     KB([B("🔎 Search Again", "s2:search", style="primary")], [B("⬅️ Back to Server 2", "tg:s2:0", style="primary")]),
                 )
-        pages = (len(rows) - 1) // PER_PAGE + 1
+        CTY_PER_PAGE = 10
+        pages = (len(rows) - 1) // CTY_PER_PAGE + 1
         page = max(0, min(page, pages - 1))
         btns = []
-        for r in rows[page * PER_PAGE:(page + 1) * PER_PAGE]:
-            label = f"{r['name'][:20]} · {fmt_short(r['my_price'])} ({r['stock']})"
-            btns.append(B(label[:64], f"s2:country:{r['country_code']}"))
-        kb_rows = chunk(btns, PER_ROW)
+        for r in rows[page * CTY_PER_PAGE:(page + 1) * CTY_PER_PAGE]:
+            label = f"{r['name'][:18]} · {fmt_short(r['my_price'])}"
+            btns.append(B(label[:64], f"s2:country:{r['country_code']}:all:0"))
+        kb_rows = chunk(btns, 2)
         if pages > 1:
             nav = []
             if page > 0:
@@ -429,14 +430,25 @@ async def s2_country_items(cq: CallbackQuery):
     parts = cq.data.split(":")
     cc = parts[2].upper()
     cat = parts[3] if len(parts) > 3 else "all"
+    try:
+        acc_page = int(parts[4]) if len(parts) > 4 else 0
+    except (ValueError, IndexError):
+        acc_page = 0
+
     await cq.answer()
     await edit(cq, "⏳ <i>Fetching live Server 2 listings...</i>")
-    items, err = await lzt.items_for_country(cc)
+
+    PER_ACC_PAGE = 8
+    # LZT returns 40 accounts per API page
+    lzt_api_page = (acc_page // 5) + 1
+    local_page = acc_page % 5
+
+    items, err = await lzt.items_for_country(cc, page=lzt_api_page)
     if items is None:
         return await edit(cq, f"⚠️ <b>Could not load listings:</b> {esc(err)}", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
     if not items:
         return await edit(cq, "📭 <b>Out of stock for this country right now.</b>", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
-    
+
     # Filter by category
     filtered = []
     for it in items:
@@ -451,26 +463,33 @@ async def s2_country_items(cq: CallbackQuery):
 
     cheapest = items[0]
     bal = fmt_curr(await get_balance(cq.from_user.id))
-    
+
     kb_rows = [
-        [B(f"⚡ Instant Buy Cheapest · {fmt_short(cheapest['my_price'])}", f"s2:quick:{cc}", style="success")],
+        [B(f"⚡ Instant Buy Cheapest · {fmt_short(cheapest['my_price'])} (${cheapest.get('lzt_price', 0)})", f"s2:item:{cheapest['item_id']}", style="success")],
     ]
     # Filter buttons row
     def _c(name, key):
         return B(f"{'✅ ' if cat == key else ''}{name}", f"s2:country:{cc}:{key}:0", style="success" if cat == key else "primary")
-    
+
     kb_rows.append([_c("All", "all"), _c("Non-Spam", "nonspam"), _c("Spam", "spam")])
     kb_rows.append([_c("Premium", "premium"), _c("Star ⭐", "star"), _c("Old 📅", "old")])
     kb_rows.append([_c("Reseller", "reseller"), _c("AutoLogger", "autolog")])
 
     display_items = filtered if cat != "all" else items
-    PER_ACC_PAGE = 8
+    if not display_items:
+        return await edit(
+            cq,
+            f"🌐 <b>Server 2 · {cheapest['flag']} {esc(cheapest['country_name'])}</b>\n{LINE}\n"
+            f"💰 <b>Your Balance:</b> {bal}\n"
+            f"📦 <b>Category:</b> <code>{cat.upper()}</code>\n{LINE}\n"
+            "<i>No accounts found in this category right now.</i>",
+            KB(*kb_rows, [B("🔄 Reset Filter", f"s2:country:{cc}:all:0", style="success")], [B("⬅️ Back", "tg:s2:0", style="primary")]),
+        )
+
     pages = max(1, (len(display_items) + PER_ACC_PAGE - 1) // PER_ACC_PAGE)
-    parts_data = cq.data.split(":")
-    acc_page = int(parts_data[4]) if len(parts_data) > 4 else 0
-    acc_page = max(0, min(acc_page, pages - 1))
-    
-    shown_items = display_items[acc_page * PER_ACC_PAGE : (acc_page + 1) * PER_ACC_PAGE]
+    local_page = max(0, min(local_page, pages - 1))
+
+    shown_items = display_items[local_page * PER_ACC_PAGE : (local_page + 1) * PER_ACC_PAGE]
 
     for it in shown_items:
         sec = "🔐 2FA" if it["has_2fa"] else "🔓 No 2FA"
@@ -482,7 +501,7 @@ async def s2_country_items(cq: CallbackQuery):
         if it["reseller"]: tags.append("Reseller")
         if it["autolog"]: tags.append("AutoLog")
         tag_str = " · " + " ".join(tags) if tags else ""
-        lbl = f"{fmt_short(it['my_price'])} · {sec}{tag_str}"
+        lbl = f"{fmt_short(it['my_price'])} (${it.get('lzt_price', 0)}) · {sec}{tag_str}"
         kb_rows.append([B(lbl[:64], f"s2:item:{it['item_id']}")])
 
     if pages > 1:
@@ -509,13 +528,12 @@ async def s2_item_preview(cq: CallbackQuery):
     if not await gate(cq):
         return
     iid = int(cq.data.split(":", 2)[2])
-    items, _ = await lzt.list_items()
-    it = next((x for x in (items or []) if x["item_id"] == iid), None)
+    it = await lzt.get_item(iid)
     if not it:
         return await cq.answer("❌ Listing sold out or refreshed. Pick another!", show_alert=True)
     await cq.answer()
     price = it["my_price"]
-    
+
     import time
     def _time_ago(ts):
         if not ts: return "N/A"
@@ -534,7 +552,7 @@ async def s2_item_preview(cq: CallbackQuery):
         "<b>ACCOUNT DETAILS</b>\n"
         f"{LINE}\n\n"
         f"<b>Country</b>     : {it['flag']} {esc(it['country_name'])} ({it['country_code']})\n"
-        f"<b>Price</b>       : {fmt_short(price)}\n"
+        f"<b>Price</b>       : {fmt_short(price)} (${it.get('lzt_price', 0)})\n"
         f"<b>Origin</b>      : {esc(origin_str)}{resale_str}\n\n"
         f"<b>Uploaded</b>    : {uploaded_str}\n"
         f"<b>Last Seen</b>   : {last_seen_str}\n"
@@ -547,10 +565,88 @@ async def s2_item_preview(cq: CallbackQuery):
         f"{LINE}"
     )
     kb = KB(
-        [B(f"Buy {fmt_short(price)}", f"s2:confirm:{iid}", style="success")],
-        [B("Back", f"s2:country:{it['country_code']}", style="primary"), B("Refresh", f"s2:item:{iid}", style="success")],
+        [B(f"Buy {fmt_short(price)} (${it.get('lzt_price', 0)})", f"s2:confirm:{iid}", style="success")],
+        [B("⬅️ Back", f"s2:country:{it['country_code']}:all:0", style="primary"), B("🔄 Refresh", f"s2:item:{iid}", style="success")],
     )
     await edit(cq, text, kb)
+
+
+async def _execute_lsz_buy(cq: CallbackQuery, candidates):
+    uid = cq.from_user.id
+    last_err = "Sold out"
+    for it in candidates[:2]:
+        price = it["my_price"]
+        if not await charge(uid, price):
+            need = round(price - await get_balance(uid), 2)
+            return await edit(
+                cq,
+                f"❌ <b>Insufficient Balance!</b>\n<i>Shortage: {fmt_curr(need)}</i>",
+                KB([B("💳 Deposit Money (UPI)", "recharge", style="success")], [B("⬅️ Back to Server 2", "tg:s2:0", style="primary")]),
+            )
+        ok, res, err = await lzt.buy_item(it["item_id"], it["lzt_price"])
+        if not ok:
+            await refund(uid, price)
+            last_err = err
+            continue
+        pw = res.get("password") or ""
+        country_label = f"{it['country_name']}"
+        order = {
+            "user_id": uid,
+            "type": "tg",
+            "server": "lsz",
+            "category": "Fresh Account",
+            "country": country_label,
+            "lsz_item_id": res["item_id"],
+            "title": f"Telegram · {country_label}",
+            "number": res["phone"],
+            "password": pw,
+            "session": res.get("raw") or "",
+            "price": price,
+            "date": utcnow(),
+        }
+        ins = await orders.insert_one(order)
+        oid = str(ins.inserted_id)
+        await log_number_purchased(uid, "Fresh Account", country_label, res["phone"], price)
+        bal = await get_balance(uid)
+        twofa_line = f"\n🔐 <b>2-Step Password:</b> <code>{esc(pw)}</code>" if pw else "\n🔓 <b>2-Step Verification:</b> None (Direct Login)"
+        btns = [
+            [B("📩 Get OTP", f"lsz:otp:{oid}", style="success"), B("📋 Copy Number", copy=res["phone"])],
+        ]
+        if pw:
+            btns.append([B("🔑 Copy 2FA Pass", copy=pw)])
+        btns.append([B("🏠 Main Menu", "back_main", style="primary")])
+        return await edit(
+            cq,
+            f"<pre>✅ Purchased Successfully!</pre>\n{LINE}\n"
+            f"<b>🌐 Server:</b> Server 2\n"
+            f"<b>🌍 Country:</b> {it['flag']} {esc(country_label)}\n"
+            f"<b>📞 Number:</b> <code>{esc(res['phone'])}</code>{twofa_line}\n"
+            f"<b>🏷️ Price:</b> {fmt_short(price)} (${it.get('lzt_price', 0)})\n"
+            f"<b>💸 Balance:</b> {fmt_curr(bal)}\n{LINE}\n"
+            "<i>1. Request login OTP in Telegram using this number.\n2. Tap <b>Get OTP</b> below to receive the code.</i>",
+            KB(*btns),
+        )
+    await edit(
+        cq,
+        f"❌ <b>Purchase Failed:</b>\n<i>{esc(last_err)}</i>\n<i>You were not charged.</i>",
+        KB([B("🔄 Try Again", "tg:s2:0", style="primary")], [B("🏠 Main Menu", "back_main", style="primary")]),
+    )
+
+
+@router.callback_query(F.data.startswith("s2:quick:"))
+async def s2_quick_buy(cq: CallbackQuery):
+    if not await gate(cq):
+        return
+    if is_spamming(cq.from_user.id, "lszbuy", 5):
+        return await cq.answer("⏳ Purchase processing... Please wait 5s", show_alert=True)
+    cc = cq.data.split(":", 2)[2].upper()
+    await cq.answer("🔄 Buying cheapest account...")
+    await edit(cq, "<b>🔄 Processing Server 2 Purchase...</b>\n<i>Locking cheapest live account...</i>")
+    items, err = await lzt.items_for_country(cc, page=1)
+    if not items:
+        return await edit(cq, f"❌ <b>No accounts left:</b> {esc(err or 'Out of stock')}", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
+    await _execute_lsz_buy(cq, items)
+
 
 @router.callback_query(F.data.startswith("s2:confirm:"))
 async def s2_confirm_buy(cq: CallbackQuery):
@@ -561,11 +657,11 @@ async def s2_confirm_buy(cq: CallbackQuery):
     iid = int(cq.data.split(":", 2)[2])
     await cq.answer("🔄 Buying account...")
     await edit(cq, "<b>🔄 Processing Server 2 Purchase...</b>\n<i>Connecting to Server 2...</i>")
-    items, err = await lzt.list_items(force=True)
-    it = next((x for x in (items or []) if x["item_id"] == iid), None)
+    it = await lzt.get_item(iid)
     if not it:
-        return await edit(cq, f"❌ <b>Account already sold:</b> {esc(err or 'Pick another listing')}", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
+        return await edit(cq, "❌ <b>Account already sold. Pick another listing.</b>", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
     await _execute_lsz_buy(cq, [it])
+
 
 
 @router.callback_query(F.data.startswith("lsz:otp:"))
@@ -754,3 +850,7 @@ async def qc2_get_otp(cq: CallbackQuery):
         parse_mode="HTML",
         reply_markup=KB([B("Copy OTP•", copy=code), B("Copy Pass•", copy=pw)]),
     )
+
+@router.callback_query(F.data == "s2:noop")
+async def s2_noop(cq: CallbackQuery):
+    await cq.answer()

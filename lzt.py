@@ -1,4 +1,4 @@
-"""LSZ / LZT Market API client for Server 2 Telegram accounts."""
+"""Marketplace API client for Server 2 Telegram accounts."""
 import asyncio
 import ssl
 import time
@@ -10,18 +10,62 @@ from flows import with_profit
 import notify
 
 _session = None
-_fx_cache = {"t": 0.0, "usd_inr": 87.0, "rub_inr": 0.92, "eur_inr": 92.0}
-_items_cache = {"t": 0.0, "rows": None}
+_fx_cache = {"t": 0.0, "usd_inr": 88.0, "rub_inr": 0.95, "eur_inr": 92.0}
+_balance_id_cache = {"t": 0.0, "id": 327311}
+
+# Comprehensive catalog of Telegram countries with active stock on marketplace
+CATALOG_COUNTRIES = [
+    ("IN", "India", 10.0),
+    ("US", "USA", 9.0),
+    ("ID", "Indonesia", 10.0),
+    ("NG", "Nigeria", 10.0),
+    ("BD", "Bangladesh", 10.0),
+    ("PH", "Philippines", 10.0),
+    ("CO", "Colombia", 10.0),
+    ("UZ", "Uzbekistan", 17.0),
+    ("CA", "Canada", 9.0),
+    ("BR", "Brazil", 10.0),
+    ("KZ", "Kazakhstan", 22.0),
+    ("MX", "Mexico", 10.0),
+    ("TH", "Thailand", 10.0),
+    ("GB", "United Kingdom", 20.0),
+    ("CL", "Chile", 10.0),
+    ("GH", "Ghana", 13.0),
+    ("EG", "Egypt", 11.0),
+    ("TR", "Turkey", 21.0),
+    ("IR", "Iran", 13.0),
+    ("DZ", "Algeria", 11.0),
+    ("PL", "Poland", 25.0),
+    ("KE", "Kenya", 10.0),
+    ("FR", "France", 13.0),
+    ("PK", "Pakistan", 11.0),
+    ("UA", "Ukraine", 95.0),
+    ("VN", "Vietnam", 10.0),
+    ("MY", "Malaysia", 11.0),
+    ("ES", "Spain", 21.0),
+    ("ZA", "South Africa", 13.0),
+    ("MA", "Morocco", 13.0),
+    ("SA", "Saudi Arabia", 11.0),
+    ("AR", "Argentina", 10.0),
+    ("DE", "Germany", 31.0),
+    ("AE", "UAE", 21.0),
+    ("IT", "Italy", 29.0),
+    ("NL", "Netherlands", 24.0),
+    ("PE", "Peru", 11.0),
+    ("IQ", "Iraq", 13.0),
+    ("AU", "Australia", 35.0),
+    ("SL", "Sierra Leone", 9.0),
+]
 
 
 async def _sess():
     global _session
     if _session is None or _session.closed:
         _session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=35),
+            timeout=aiohttp.ClientTimeout(total=20),
             connector=aiohttp.TCPConnector(
                 ssl=ssl.create_default_context(cafile=certifi.where()),
-                limit=20,
+                limit=25,
                 ttl_dns_cache=300,
             ),
         )
@@ -46,7 +90,7 @@ async def _fx_rates():
         return _fx_cache
     try:
         s = await _sess()
-        async with s.get("https://open.er-api.com/v6/latest/USD", timeout=aiohttp.ClientTimeout(total=10)) as r:
+        async with s.get("https://open.er-api.com/v6/latest/USD", timeout=aiohttp.ClientTimeout(total=6)) as r:
             d = await r.json(content_type=None)
             rates = (d or {}).get("rates") or {}
             usd_inr = float(rates.get("INR") or 0)
@@ -64,22 +108,7 @@ async def _fx_rates():
     return _fx_cache
 
 
-async def to_inr(amount, currency="rub", custom_rate=0.0):
-    amt = float(amount or 0)
-    if custom_rate and float(custom_rate) > 0:
-        return round(amt * float(custom_rate), 2)
-    cur = str(currency or "rub").lower()
-    if cur == "inr":
-        return round(amt, 2)
-    fx = await _fx_rates()
-    if cur == "usd":
-        return round(amt * fx["usd_inr"], 2)
-    if cur == "eur":
-        return round(amt * fx["eur_inr"], 2)
-    return round(amt * fx["rub_inr"], 2)
-
-
-async def request(method, path, params=None, json=None, timeout=35, token=None, base_url=None):
+async def request(method, path, params=None, json=None, timeout=12, token=None, base_url=None):
     cfg_url, cfg_tok, _ = await get_lsz_config()
     url = (base_url or cfg_url or "https://prod-api.lzt.market").rstrip("/")
     tok = (token if token is not None else cfg_tok).strip()
@@ -124,15 +153,39 @@ def _err_msg(data, default="Server 2 request failed"):
 
 
 async def get_balance(token=None, base_url=None):
-    st, d = await request("GET", "/me", token=token, base_url=base_url, timeout=20)
+    st, d = await request("GET", "/me", token=token, base_url=base_url, timeout=10)
     if st in (401, 403):
-        return False, 0.0, "", _err_msg(d, "Invalid LSZ Market token")
+        return False, 0.0, "", _err_msg(d, "Invalid token")
     if st == 0 or d.get("errors"):
         return False, 0.0, "", _err_msg(d)
     u = d.get("user") if isinstance(d.get("user"), dict) else d
     bal = float(u.get("balance") or 0)
-    cur = str(u.get("currency") or d.get("currency") or "rub").upper()
+    cur = str(u.get("currency") or d.get("currency") or "usd").upper()
+    
+    # Cache user balance_id for fast-buy
+    balances = u.get("balances")
+    if isinstance(balances, list) and balances:
+        b0 = balances[0]
+        if isinstance(b0, dict) and b0.get("balance_id"):
+            _balance_id_cache["id"] = int(b0["balance_id"])
+            _balance_id_cache["t"] = time.time()
+            
     return True, bal, cur, ""
+
+
+async def _get_balance_id():
+    now = time.time()
+    if now - _balance_id_cache["t"] < 3600 and _balance_id_cache["id"]:
+        return _balance_id_cache["id"]
+    st, d = await request("GET", "/me", timeout=8)
+    if st == 200 and isinstance(d, dict):
+        u = d.get("user") or {}
+        bals = u.get("balances") or []
+        if bals and isinstance(bals[0], dict) and bals[0].get("balance_id"):
+            _balance_id_cache["id"] = int(bals[0]["balance_id"])
+            _balance_id_cache["t"] = now
+            return _balance_id_cache["id"]
+    return _balance_id_cache["id"] or 327311
 
 
 def _extract_country_code(item):
@@ -144,12 +197,13 @@ def _extract_country_code(item):
     return raw[:12].upper()
 
 
-def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
+def _normalize_item(item, pct, custom_rate, fx, top_cur="usd"):
     iid = item.get("item_id")
     if not iid:
         return None
     lzt_price = float(item.get("price") or 0)
-    cur = str(item.get("price_currency") or top_cur or "rub").lower()
+    cur = str(item.get("price_currency") or top_cur or "usd").lower()
+    
     if custom_rate and float(custom_rate) > 0:
         inr_cost = lzt_price * float(custom_rate)
     elif cur == "inr":
@@ -160,6 +214,7 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
         inr_cost = lzt_price * fx["eur_inr"]
     else:
         inr_cost = lzt_price * fx["rub_inr"]
+        
     sell_inr = with_profit(inr_cost, pct, whole=True)
     cc = _extract_country_code(item)
     cname = country_name_for(cc)
@@ -168,7 +223,9 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
     title_lower = str(item.get("title_en") or item.get("title") or "").lower()
     is_prem = bool(item.get("telegram_premium")) or "premium" in title_lower
     has_star = "star" in title_lower or "⭐" in str(item.get("title") or "")
-    is_spam = bool(item.get("telegram_spam_block")) or "spam" in title_lower or "spamblock" in title_lower
+    
+    sp = item.get("telegram_spam_block")
+    is_spam_bool = (sp == 1 or sp == True or (isinstance(sp, int) and sp > 0) or "spam" in title_lower)
     is_old = "old" in title_lower or "year" in title_lower or "20" in title_lower or "aged" in title_lower
     is_reseller = "reseller" in title_lower or "shop" in title_lower or "store" in title_lower
     is_autolog = "autolog" in title_lower or "logger" in title_lower or "auto" in title_lower or "autoreg" in title_lower
@@ -177,19 +234,11 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
     resale_origin = str(item.get("resale_item_origin") or "").strip()
     last_seen_ts = int(item.get("telegram_last_seen") or 0)
     uploaded_ts = int(item.get("published_date") or 0)
-    
-    # spam: telegram_spam_block == 1 or -1 or true -> "Yes" / "No"
-    sp = item.get("telegram_spam_block")
-    is_spam_bool = (sp == 1 or sp == True or (isinstance(sp, int) and sp > 0) or "spam" in title_lower)
-    
-    # 2fa: telegram_password
+
     pw_val = item.get("telegram_password")
     has_2fa_bool = bool(pw_val and pw_val != 0 and pw_val != "0")
-    
-    # email: telegram_email
     has_email = bool(item.get("telegram_email"))
-    
-    # channels / groups / admin
+
     ch_count = int(item.get("telegram_channels_count") or 0)
     grp_count = int(item.get("telegram_chats_count") or int(item.get("telegram_conversations_count") or 0))
     adm_count = int(item.get("telegram_admin_count") or 0)
@@ -209,6 +258,8 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
         "premium": is_prem,
         "star": has_star,
         "old": is_old,
+        "reseller": is_reseller,
+        "autolog": is_autolog,
         "origin": origin,
         "resale_origin": resale_origin,
         "uploaded_ts": uploaded_ts,
@@ -220,28 +271,44 @@ def _normalize_item(item, pct, custom_rate, fx, top_cur="rub"):
     }
 
 
-async def list_items(force=False):
+async def list_countries(force=False):
     _, _, custom_rate = await get_lsz_config()
     pct = await profit_pct("s2")
     fx = await _fx_rates()
-    raw_items = []
-    top_cur = "rub"
-    for page in (1, 3):
-        st, d = await request("GET", "/telegram", params={"order_by": "price_to_up", "page": page}, timeout=12)
-        if st in (401, 403):
-            msg = _err_msg(d, "Invalid token")
-            return None, msg
-        if st == 0 or not isinstance(d, dict) or d.get("errors"):
-            if page == 1:
-                return None, _err_msg(d)
-            break
-        top_cur = str(d.get("currency") or top_cur).lower()
-        batch = d.get("items") or []
-        if not batch:
-            break
-        raw_items.extend(batch)
-        if len(batch) < 20 or not d.get("hasNextPage"):
-            break
+    
+    rows = []
+    for cc, name, base_inr in CATALOG_COUNTRIES:
+        sell_inr = with_profit(base_inr, pct, whole=True)
+        fl = flag_for(cc)
+        rows.append({
+            "country_code": cc,
+            "name": f"{fl} {name}",
+            "country_name": name,
+            "my_price": sell_inr,
+            "stock": "Live",
+        })
+    return rows, None
+
+
+async def items_for_country(cc, page=1):
+    _, _, custom_rate = await get_lsz_config()
+    pct = await profit_pct("s2")
+    fx = await _fx_rates()
+
+    cc_upper = str(cc).upper().strip()
+    st, d = await request(
+        "GET",
+        "/telegram",
+        params={"country[]": cc_upper, "order_by": "price_to_up", "page": int(page or 1)},
+        timeout=10,
+    )
+    if st in (401, 403):
+        return None, _err_msg(d, "Auth error")
+    if st == 0 or not isinstance(d, dict) or d.get("errors"):
+        return None, _err_msg(d)
+
+    top_cur = str(d.get("currency") or "usd").lower()
+    raw_items = d.get("items") or []
     out = []
     seen = set()
     for it in raw_items:
@@ -249,39 +316,9 @@ async def list_items(force=False):
         if norm and norm["item_id"] not in seen and norm["my_price"] > 0:
             seen.add(norm["item_id"])
             out.append(norm)
+
     out.sort(key=lambda x: x["my_price"])
     return out, None
-
-
-async def list_countries(force=False):
-    items, err = await list_items(force=force)
-    if items is None:
-        return None, err
-    grouped = {}
-    for it in items:
-        cc = it["country_code"]
-        g = grouped.get(cc)
-        if g is None:
-            grouped[cc] = {
-                "country_code": cc,
-                "name": f"{it['flag']} {it['country_name']}",
-                "country_name": it["country_name"],
-                "my_price": it["my_price"],
-                "stock": 1,
-            }
-        else:
-            g["stock"] += 1
-            if it["my_price"] < g["my_price"]:
-                g["my_price"] = it["my_price"]
-    rows = sorted(grouped.values(), key=lambda r: (r["my_price"], -r["stock"]))
-    return rows, None
-
-
-async def items_for_country(cc, force=False):
-    items, err = await list_items(force=force)
-    if items is None:
-        return None, err
-    return [it for it in items if it["country_code"] == str(cc).upper()], None
 
 
 def _extract_login_fields(item):
@@ -307,27 +344,32 @@ def _extract_login_fields(item):
 
 
 async def buy_item(item_id, expected_lzt_price):
+    bal_id = await _get_balance_id()
+    payload = {"price": float(expected_lzt_price)}
+    if bal_id:
+        payload["balance_id"] = int(bal_id)
+
     st, d = await request(
         "POST",
         f"/{int(item_id)}/fast-buy",
-        json={"price": float(expected_lzt_price)},
-        timeout=60,
+        json=payload,
+        timeout=30,
     )
     if st in (401, 403):
         msg = _err_msg(d, "Server 2 auth error")
-        await notify.alert_admins(f"🚨 <b>LSZ Market token error:</b> <code>{msg}</code>", key="lsz:auth")
+        await notify.alert_admins(f"🚨 <b>Marketplace token error:</b> <code>{msg}</code>", key="lsz:auth")
         return False, None, msg
     if st >= 400 or d.get("errors"):
         msg = _err_msg(d, "Purchase failed on Server 2")
         if "balance" in msg.lower() or "money" in msg.lower() or "недостаточно" in msg.lower():
-            await notify.alert_admins(f"🚨 <b>LSZ Market wallet low!</b> {msg}", key="lsz:funds")
-            return False, None, "⚠️ Service temporarily unavailable. Please try later."
+            await notify.alert_admins(f"🚨 <b>Marketplace wallet low!</b> {msg}", key="lsz:funds")
+            return False, None, "⚠️ Server balance low. Please recharge your wallet."
         return False, None, msg
-    _items_cache["rows"] = None
+
     item = d.get("item") if isinstance(d.get("item"), dict) else {}
     phone, pw, raw = _extract_login_fields(item)
     if not phone:
-        _, det = await request("GET", f"/{int(item_id)}", timeout=25)
+        _, det = await request("GET", f"/{int(item_id)}", timeout=15)
         it2 = det.get("item") if isinstance(det.get("item"), dict) else {}
         if it2:
             p2, pw2, raw2 = _extract_login_fields(it2)
@@ -336,6 +378,7 @@ async def buy_item(item_id, expected_lzt_price):
             raw = raw or raw2
             if not item:
                 item = it2
+
     return True, {
         "item_id": int(item_id),
         "phone": phone or f"ID-{item_id}",
@@ -346,7 +389,7 @@ async def buy_item(item_id, expected_lzt_price):
 
 
 async def get_login_code(item_id):
-    st, d = await request("GET", f"/{int(item_id)}/telegram-login-code", timeout=25)
+    st, d = await request("GET", f"/{int(item_id)}/telegram-login-code", timeout=20)
     if st == 404:
         return "wait", "", "", "⏳ No login code found yet."
     if st in (401, 403):
@@ -371,3 +414,15 @@ async def get_login_code(item_id):
     if not code:
         return "wait", "", pw, "⏳ Waiting for OTP code on Telegram..."
     return "ok", code, pw, ""
+
+async def get_item(item_id):
+    _, _, custom_rate = await get_lsz_config()
+    pct = await profit_pct("s2")
+    fx = await _fx_rates()
+
+    st, d = await request("GET", f"/{int(item_id)}", timeout=10)
+    if st == 200 and isinstance(d, dict):
+        item = d.get("item") or d
+        top_cur = str(d.get("currency") or "usd").lower()
+        return _normalize_item(item, pct, custom_rate, fx, top_cur=top_cur)
+    return None
