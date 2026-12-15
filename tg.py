@@ -457,14 +457,22 @@ async def s2_country_items(cq: CallbackQuery):
     ]
     # Filter buttons row
     def _c(name, key):
-        return B(f"{'✅ ' if cat == key else ''}{name}", f"s2:country:{cc}:{key}", style="success" if cat == key else "primary")
+        return B(f"{'✅ ' if cat == key else ''}{name}", f"s2:country:{cc}:{key}:0", style="success" if cat == key else "primary")
     
     kb_rows.append([_c("All", "all"), _c("Non-Spam", "nonspam"), _c("Spam", "spam")])
     kb_rows.append([_c("Premium", "premium"), _c("Star ⭐", "star"), _c("Old 📅", "old")])
     kb_rows.append([_c("Reseller", "reseller"), _c("AutoLogger", "autolog")])
 
     display_items = filtered if cat != "all" else items
-    for it in display_items[:8]:
+    PER_ACC_PAGE = 8
+    pages = max(1, (len(display_items) + PER_ACC_PAGE - 1) // PER_ACC_PAGE)
+    parts_data = cq.data.split(":")
+    acc_page = int(parts_data[4]) if len(parts_data) > 4 else 0
+    acc_page = max(0, min(acc_page, pages - 1))
+    
+    shown_items = display_items[acc_page * PER_ACC_PAGE : (acc_page + 1) * PER_ACC_PAGE]
+
+    for it in shown_items:
         sec = "🔐 2FA" if it["has_2fa"] else "🔓 No 2FA"
         tags = []
         if it["premium"]: tags.append("Prem")
@@ -477,7 +485,16 @@ async def s2_country_items(cq: CallbackQuery):
         lbl = f"{fmt_short(it['my_price'])} · {sec}{tag_str}"
         kb_rows.append([B(lbl[:64], f"s2:item:{it['item_id']}")])
 
-    kb_rows.append([B("🔄 Refresh", f"s2:country:{cc}:{cat}"), B("⬅️ Back", "tg:s2:0", style="primary")])
+    if pages > 1:
+        nav = []
+        if acc_page > 0:
+            nav.append(B("⬅️ Prev", f"s2:country:{cc}:{cat}:{acc_page - 1}"))
+        nav.append(B(f"{acc_page + 1}/{pages}", "s2:noop"))
+        if acc_page < pages - 1:
+            nav.append(B("Next ➡️", f"s2:country:{cc}:{cat}:{acc_page + 1}"))
+        kb_rows.append(nav)
+
+    kb_rows.append([B("🔄 Refresh", f"s2:country:{cc}:{cat}:{acc_page}"), B("⬅️ Back", "tg:s2:0", style="primary")])
     text = (
         f"🌐 <b>Server 2 · {cheapest['flag']} {esc(cheapest['country_name'])}</b>\n{LINE}\n"
         f"💰 <b>Your Balance:</b> {bal}\n"

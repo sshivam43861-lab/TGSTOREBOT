@@ -227,7 +227,7 @@ async def list_items(force=False):
     raw_items = []
     top_cur = "rub"
     for page in (1, 3):
-        st, d = await request("GET", "/telegram", params={"order_by": "price_to_up", "page": page}, timeout=30)
+        st, d = await request("GET", "/telegram", params={"order_by": "price_to_up", "page": page}, timeout=12)
         if st in (401, 403):
             msg = _err_msg(d, "Invalid token")
             return None, msg
