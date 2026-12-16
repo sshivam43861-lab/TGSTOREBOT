@@ -146,7 +146,8 @@ async def show_s2_menu(target, uid, page=0, query=None):
         page = max(0, min(page, pages - 1))
         btns = []
         for r in rows[page * CTY_PER_PAGE:(page + 1) * CTY_PER_PAGE]:
-            label = f"{r['name'][:18]} · {fmt_short(r['my_price'])}"
+            p_lbl = fmt_short(r['my_price']) if r.get('my_price') is not None else "Live"
+            label = f"{r['name'][:18]} · {p_lbl}"
             btns.append(B(label[:64], f"s2:country:{r['country_code']}:all:0"))
         kb_rows = chunk(btns, 2)
         if pages > 1:
@@ -162,7 +163,7 @@ async def show_s2_menu(target, uid, page=0, query=None):
         head = f"🔍 <b>Server 2 Search:</b> <code>{esc(query)}</code>" if query else "🌐 <b>Server 2 — Instant Accounts</b>"
         text = (
             f"💰 <b>Your Balance:</b> {bal}\n{head}\n{LINE}\n"
-            f"<b>📄 Page:</b> {page + 1}/{pages} · <i>Instant Global Telegram Accounts</i>\n{LINE}\n"
+            f"<b>📄 Page:</b> {page + 1}/{pages} · <i>{len(rows)} Countries (A–Z)</i>\n{LINE}\n"
             "<i>Select a country to view available accounts:</i>"
         )
         return await edit(target, text, KB(*kb_rows))
@@ -434,40 +435,32 @@ async def s2_country_items(cq: CallbackQuery):
         acc_page = int(parts[4]) if len(parts) > 4 else 0
     except (ValueError, IndexError):
         acc_page = 0
+    acc_page = max(0, acc_page)
 
     await cq.answer()
     await edit(cq, "⏳ <i>Fetching live Server 2 listings...</i>")
 
     PER_ACC_PAGE = 8
-    # LZT returns 40 accounts per API page
     lzt_api_page = (acc_page // 5) + 1
     local_page = acc_page % 5
 
-    items, err = await lzt.items_for_country(cc, page=lzt_api_page)
+    items, total_items, has_next, err = await lzt.country_listings(cc, page=lzt_api_page, cat=cat)
     if items is None:
         return await edit(cq, f"⚠️ <b>Could not load listings:</b> {esc(err)}", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
-    if not items:
+    if not items and cat == "all" and acc_page == 0:
         return await edit(cq, "📭 <b>Out of stock for this country right now.</b>", KB([B("⬅️ Back", "tg:s2:0", style="primary")]))
 
-    # Filter by category
-    filtered = []
-    for it in items:
-        if cat == "nonspam" and it["spam_block"]: continue
-        if cat == "spam" and not it["spam_block"]: continue
-        if cat == "premium" and not it["premium"]: continue
-        if cat == "star" and not it["star"]: continue
-        if cat == "old" and not it["old"]: continue
-        if cat == "reseller" and not it["reseller"]: continue
-        if cat == "autolog" and not it["autolog"]: continue
-        filtered.append(it)
-
-    cheapest = items[0]
     bal = fmt_curr(await get_balance(cq.from_user.id))
+    cname = lzt._catalog_name(cc)
+    cflag = lzt.flag_for(cc)
 
-    kb_rows = [
-        [B(f"⚡ Instant Buy Cheapest · {fmt_short(cheapest['my_price'])} (${cheapest.get('lzt_price', 0)})", f"s2:item:{cheapest['item_id']}", style="success")],
-    ]
-    # Filter buttons row
+    kb_rows = []
+    if items:
+        cheapest = items[0]
+        kb_rows.append(
+            [B(f"⚡ Instant Buy Cheapest · {fmt_short(cheapest['my_price'])} (${cheapest.get('lzt_price', 0)})", f"s2:item:{cheapest['item_id']}:{cat}:{acc_page}", style="success")]
+        )
+
     def _c(name, key):
         return B(f"{'✅ ' if cat == key else ''}{name}", f"s2:country:{cc}:{key}:0", style="success" if cat == key else "primary")
 
@@ -475,21 +468,21 @@ async def s2_country_items(cq: CallbackQuery):
     kb_rows.append([_c("Premium", "premium"), _c("Star ⭐", "star"), _c("Old 📅", "old")])
     kb_rows.append([_c("Reseller", "reseller"), _c("AutoLogger", "autolog")])
 
-    display_items = filtered if cat != "all" else items
-    if not display_items:
+    if not items:
         return await edit(
             cq,
-            f"🌐 <b>Server 2 · {cheapest['flag']} {esc(cheapest['country_name'])}</b>\n{LINE}\n"
+            f"🌐 <b>Server 2 · {cflag} {esc(cname)}</b>\n{LINE}\n"
             f"💰 <b>Your Balance:</b> {bal}\n"
             f"📦 <b>Category:</b> <code>{cat.upper()}</code>\n{LINE}\n"
-            "<i>No accounts found in this category right now.</i>",
-            KB(*kb_rows, [B("🔄 Reset Filter", f"s2:country:{cc}:all:0", style="success")], [B("⬅️ Back", "tg:s2:0", style="primary")]),
+            "<i>No accounts found in this filter right now.</i>",
+            KB(*kb_rows, [B("🔄 Show All Accounts", f"s2:country:{cc}:all:0", style="success")], [B("⬅️ Back", "tg:s2:0", style="primary")]),
         )
 
-    pages = max(1, (len(display_items) + PER_ACC_PAGE - 1) // PER_ACC_PAGE)
-    local_page = max(0, min(local_page, pages - 1))
-
-    shown_items = display_items[local_page * PER_ACC_PAGE : (local_page + 1) * PER_ACC_PAGE]
+    total_pages = max(1, (total_items + PER_ACC_PAGE - 1) // PER_ACC_PAGE)
+    shown_items = items[local_page * PER_ACC_PAGE : (local_page + 1) * PER_ACC_PAGE]
+    if not shown_items and items:
+        local_page = max(0, (len(items) - 1) // PER_ACC_PAGE)
+        shown_items = items[local_page * PER_ACC_PAGE : (local_page + 1) * PER_ACC_PAGE]
 
     for it in shown_items:
         sec = "🔐 2FA" if it["has_2fa"] else "🔓 No 2FA"
@@ -502,22 +495,23 @@ async def s2_country_items(cq: CallbackQuery):
         if it["autolog"]: tags.append("AutoLog")
         tag_str = " · " + " ".join(tags) if tags else ""
         lbl = f"{fmt_short(it['my_price'])} (${it.get('lzt_price', 0)}) · {sec}{tag_str}"
-        kb_rows.append([B(lbl[:64], f"s2:item:{it['item_id']}")])
+        kb_rows.append([B(lbl[:64], f"s2:item:{it['item_id']}:{cat}:{acc_page}")])
 
-    if pages > 1:
+    has_more = (acc_page + 1 < total_pages) and (((local_page + 1) * PER_ACC_PAGE < len(items)) or has_next)
+    if acc_page > 0 or has_more:
         nav = []
         if acc_page > 0:
             nav.append(B("⬅️ Prev", f"s2:country:{cc}:{cat}:{acc_page - 1}"))
-        nav.append(B(f"{acc_page + 1}/{pages}", "s2:noop"))
-        if acc_page < pages - 1:
+        nav.append(B(f"{acc_page + 1}/{total_pages}", "s2:noop"))
+        if has_more:
             nav.append(B("Next ➡️", f"s2:country:{cc}:{cat}:{acc_page + 1}"))
         kb_rows.append(nav)
 
     kb_rows.append([B("🔄 Refresh", f"s2:country:{cc}:{cat}:{acc_page}"), B("⬅️ Back", "tg:s2:0", style="primary")])
     text = (
-        f"🌐 <b>Server 2 · {cheapest['flag']} {esc(cheapest['country_name'])}</b>\n{LINE}\n"
+        f"🌐 <b>Server 2 · {cflag} {esc(cname)}</b>\n{LINE}\n"
         f"💰 <b>Your Balance:</b> {bal}\n"
-        f"📦 <b>Showing:</b> <code>{cat.upper()}</code> ({len(filtered)} / {len(items)} available)\n{LINE}\n"
+        f"📦 <b>Showing:</b> <code>{cat.upper()}</code> ({total_items:,} available · Page {acc_page + 1}/{total_pages})\n{LINE}\n"
         "<i>Select category filter or pick an account below:</i>"
     )
     await edit(cq, text, KB(*kb_rows))
@@ -527,7 +521,11 @@ async def s2_country_items(cq: CallbackQuery):
 async def s2_item_preview(cq: CallbackQuery):
     if not await gate(cq):
         return
-    iid = int(cq.data.split(":", 2)[2])
+    parts = cq.data.split(":")
+    iid = int(parts[2])
+    back_cat = parts[3] if len(parts) > 3 else "all"
+    back_page = int(parts[4]) if len(parts) > 4 else 0
+
     it = await lzt.get_item(iid)
     if not it:
         return await cq.answer("❌ Listing sold out or refreshed. Pick another!", show_alert=True)
@@ -566,7 +564,7 @@ async def s2_item_preview(cq: CallbackQuery):
     )
     kb = KB(
         [B(f"Buy {fmt_short(price)} (${it.get('lzt_price', 0)})", f"s2:confirm:{iid}", style="success")],
-        [B("⬅️ Back", f"s2:country:{it['country_code']}:all:0", style="primary"), B("🔄 Refresh", f"s2:item:{iid}", style="success")],
+        [B("⬅️ Back", f"s2:country:{it['country_code']}:{back_cat}:{back_page}", style="primary"), B("🔄 Refresh", f"s2:item:{iid}:{back_cat}:{back_page}", style="success")],
     )
     await edit(cq, text, kb)
 

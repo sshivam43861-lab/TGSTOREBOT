@@ -7,7 +7,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
 import asyncio
 from config import ADMIN_IDS, BOT_TITLE
-from db import get_settings, set_setting, users, tg_stock, get_log_channels, get_force_channels, get_admins, is_admin, get_panels, get_tg_api, get_lsz_config, utcnow
+from db import get_settings, set_setting, users, tg_stock, orders, smm_orders, get_log_channels, get_force_channels, get_admins, is_admin, get_panels, get_tg_api, get_lsz_config, get_lsz_extra_inr, utcnow
 import panels
 import tg_session
 import lzt
@@ -63,6 +63,9 @@ class Adm(StatesGroup):
     lsz_rate = State()
     cty_price = State()
     cty_search = State()
+    lsz_extra = State()
+    user_search = State()
+    user_bal_edit = State()
 
 
 def mask(v, keep=6):
@@ -88,6 +91,7 @@ async def home(target):
         [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
         [B("📥 Server 1 · TG Stock", "adm:stock"), B("💬 Server 3 · WA Stock", "adm:wastock")],
         [B("🌐 Server 2 · Marketplace", "adm:lsz"), B("🌍 Country Prices", "adm:cty:0")],
+        [B("👥 User Balances", "adm:users:0", style="success")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
     )
     await edit(target, text, kb)
@@ -107,6 +111,7 @@ async def admin_cmd(msg: Message, state: FSMContext):
         [B("👑 Manage Admins", "adm:admins"), B("🖥 Panels & Servers", "adm:panels")],
         [B("📥 Server 1 · TG Stock", "adm:stock"), B("💬 Server 3 · WA Stock", "adm:wastock")],
         [B("🌐 Server 2 · Marketplace", "adm:lsz"), B("🌍 Country Prices", "adm:cty:0")],
+        [B("👥 User Balances", "adm:users:0", style="success")],
         [B("⬅️ Main Menu", "back_main", style="primary")],
         ),
     )
@@ -149,14 +154,17 @@ async def svc_toggle(cq: CallbackQuery):
 # ============================== profit % ==============================
 async def render_profit(cq):
     s = await get_settings()
+    extra = await get_lsz_extra_inr()
     lines = [f"• <b>{n}</b> ({d}): <b>{float(s['profit'].get(k, 0)):g}%</b>" for k, n, d in APIS]
+    lines.append(f"• <b>Server 2 Flat Markup:</b> <b>+₹{extra:g}</b> (on panel rate)")
     rows = [[B(f"✏️ {n} profit %", f"adm:pset:{k}")] for k, n, d in APIS]
+    rows.append([B(f"➕ Server 2 Flat Markup (+₹{extra:g})", "adm:lsz_extra", style="primary")])
     rows.append([B("🌍 Per-Country Pricing (Server 2)", "adm:cty:0", style="success")])
     rows.append([B("⬅️ Back", "adm:home", style="primary")])
     await edit(
         cq,
-        f"📈 <b>Profit %</b>\n{SEP}\n" + "\n".join(lines) +
-        "\n\n<i>Your price = Provider price + this %. Server 3 % applies to OTP <b>and</b> WhatsApp.</i>",
+        f"📈 <b>Profit & Pricing</b>\n{SEP}\n" + "\n".join(lines) +
+        "\n\n<i>Server 2 price = Panel price + % + Flat Markup (or your custom country price).</i>",
         KB(*rows),
     )
 
@@ -313,7 +321,7 @@ async def balances(cq: CallbackQuery):
         cq,
         f"💰 <b>Live API Balances</b>\n{SEP}\n" + "\n".join(lines) +
         "\n\n<i>This is your reseller API wallet balance.</i>",
-        KB([B("🔄 Refresh", "adm:bal")], [B("⬅️ Back", "adm:home", style="primary")]),
+        KB([B("👥 Check User Balances", "adm:users:0", style="success")], [B("🔄 Refresh", "adm:bal")], [B("⬅️ Back", "adm:home", style="primary")]),
     )
 
 
@@ -1143,6 +1151,7 @@ async def stlogin_2fa(msg: Message, state: FSMContext):
 async def render_lsz(target, check_bal=False):
     url, tok, rate = await get_lsz_config()
     pct = float((await get_settings())["profit"].get("s2", 0.0) or 0.0)
+    extra = await get_lsz_extra_inr()
     bal_line = "<i>Tap Check Balance below to fetch live wallet</i>"
     if tok and check_bal:
         ok, bal, cur, err = await lzt.get_balance()
@@ -1158,12 +1167,13 @@ async def render_lsz(target, check_bal=False):
         f"• <b>Token:</b> <code>{esc(mask(tok))}</code>\n"
         f"• <b>API URL:</b> <code>{esc(url)}</code>\n"
         f"• <b>Profit % (Server 2):</b> <b>{pct:g}%</b>\n"
+        f"• <b>Flat Markup (Default):</b> <b>+₹{extra:g}</b>\n"
         f"• <b>FX Rate:</b> <i>{esc(rate_txt)}</i>\n"
         f"• {bal_line}"
     )
     rows = [
         [B("🔑 Set LSZ API Token", "adm:lsz_tok", style="success")],
-        [B("🌍 Set Country Prices (₹)", "adm:cty:0", style="success")],
+        [B("🌍 Set Country Prices (₹)", "adm:cty:0", style="success"), B(f"➕ Markup (+₹{extra:g})", "adm:lsz_extra", style="primary")],
         [B("📈 Set Server 2 Profit %", "adm:pset:s2", style="primary"), B("💱 Set INR Rate", "adm:lsz_rate", style="primary")],
         [B("🌐 Set LSZ API URL", "adm:lsz_url"), B("🔄 Check Balance", "adm:lsz_chk")],
     ]
@@ -1389,26 +1399,22 @@ async def wastclr_all(cq: CallbackQuery):
 # ============================== Country Pricing (Server 2) ==============================
 
 async def render_country_prices(target, page=0, query=None):
-    from lzt import CATALOG_COUNTRIES
-    from flags import flag_for
-    from db import get_all_country_prices, profit_pct
     from utils import chunk
-
+    rows, _err = await lzt.list_countries()
     custom_prices = await get_all_country_prices()
-    global_pct = await profit_pct("s2")
+    global_pct = await lzt.profit_pct("s2")
+    extra_inr = await get_lsz_extra_inr()
 
-    items = []
-    for cc, name, base_inr in CATALOG_COUNTRIES:
-        is_custom = cc in custom_prices and custom_prices[cc] > 0
-        cur_price = custom_prices[cc] if is_custom else with_profit(base_inr, global_pct, whole=True)
-        items.append({
-            "cc": cc,
-            "name": name,
-            "base_inr": base_inr,
-            "cur_price": cur_price,
-            "is_custom": is_custom,
-            "flag": flag_for(cc),
-        })
+    items = [
+        {
+            "cc": r["country_code"],
+            "name": r["country_name"],
+            "cur_price": r["my_price"],
+            "is_custom": r["is_custom"],
+            "flag": lzt.flag_for(r["country_code"]),
+        }
+        for r in (rows or [])
+    ]
 
     if query:
         q = str(query).lower().strip()
@@ -1428,7 +1434,8 @@ async def render_country_prices(target, page=0, query=None):
     btns = []
     for x in shown:
         star = " ⭐️" if x["is_custom"] else ""
-        label = f"{x['flag']} {x['name'][:12]} · ₹{x['cur_price']:g}{star}"
+        p_txt = f"₹{x['cur_price']:g}" if x["cur_price"] is not None else "Live"
+        label = f"{x['flag']} {x['name'][:12]} · {p_txt}{star}"
         btns.append(B(label[:64], f"adm:cty_edit:{x['cc']}"))
 
     kb_rows = chunk(btns, 2)
@@ -1442,58 +1449,65 @@ async def render_country_prices(target, page=0, query=None):
         kb_rows.append(nav)
 
     custom_count = len(custom_prices)
-    total_count = len(CATALOG_COUNTRIES)
+    total_count = len(rows or [])
 
     kb_rows.append([B("🔎 Search Country", "adm:cty_search", style="primary"), B("🔄 Reset All Prices", "adm:cty_reset_all", style="danger")])
+    kb_rows.append([B(f"➕ Flat Markup (+₹{extra_inr:g})", "adm:lsz_extra", style="primary")])
     kb_rows.append([B("🌐 Server 2 Menu", "adm:lsz", style="primary"), B("🏠 Admin Home", "adm:home", style="primary")])
 
-    head = f"🔍 <b>Search:</b> <code>{esc(query)}</code>" if query else "🌍 <b>Server 2 — Country Pricing</b>"
+    head = f"🔍 <b>Search:</b> <code>{esc(query)}</code>" if query else "🌍 <b>Server 2 — Country Pricing (A–Z)</b>"
     text = (
         f"{head}\n{SEP}\n"
-        f"• <b>Global Server 2 Profit:</b> <b>+{global_pct:g}%</b>\n"
+        f"• <b>Default Markup:</b> <b>+₹{extra_inr:g}</b> + <b>{global_pct:g}%</b> on panel rate\n"
         f"• <b>Custom Prices Set:</b> <b>{custom_count} / {total_count}</b> countries ⭐️\n"
         f"• <b>Page:</b> {page + 1}/{pages}\n{SEP}\n"
-        "<i>Tap any country below to set or change its selling price:</i>"
+        "<i>Tap any country below to check live cost & set custom ₹ price:</i>"
     )
     await edit(target, text, KB(*kb_rows))
 
 
 async def render_country_edit(target, cc):
-    from lzt import _catalog_base_cost, _catalog_name
-    from flags import flag_for
     from db import get_country_price, profit_pct
 
     cc = str(cc).upper().strip()
-    name = _catalog_name(cc)
-    flag = flag_for(cc)
-    base_inr = _catalog_base_cost(cc)
+    name = lzt._catalog_name(cc)
+    flag = lzt.flag_for(cc)
     global_pct = await profit_pct("s2")
-    default_price = with_profit(base_inr, global_pct, whole=True)
+    extra_inr = await get_lsz_extra_inr()
 
+    # Probe live market price for this country
+    live_items, live_total, _, _ = await lzt.country_listings(cc, page=1, cat="all")
+    if live_items:
+        base_inr = live_items[0]["inr_cost"]
+        live_usd = live_items[0]["lzt_price"]
+        cost_line = f"₹{base_inr:g} (${live_usd:g} · {live_total:,} live)"
+    else:
+        base_inr = lzt._catalog_base_cost(cc)
+        cost_line = f"~₹{base_inr:g} (0 live right now)"
+
+    default_price = round(with_profit(base_inr, global_pct, whole=True) + extra_inr, 2)
     custom_price = await get_country_price(cc)
     is_custom = custom_price is not None and custom_price > 0
     cur_price = custom_price if is_custom else default_price
-    profit_margin = cur_price - base_inr
+    profit_margin = round(cur_price - base_inr, 2)
 
-    status_badge = "⭐️ <b>(Custom Price Set)</b>" if is_custom else "<i>(Default Formula)</i>"
+    status_badge = "⭐️ <b>(Custom Price Set)</b>" if is_custom else f"<i>(Panel + ₹{extra_inr:g})</i>"
 
     text = (
         f"🌍 <b>Country Pricing: {flag} {esc(name)} ({cc})</b>\n{SEP}\n"
-        f"• <b>Base Market Cost:</b> ₹{base_inr:g}\n"
-        f"• <b>Global Profit %:</b> +{global_pct:g}% (Formula: ₹{default_price:g})\n"
+        f"• <b>Live Panel Cost:</b> {cost_line}\n"
+        f"• <b>Default Selling Price:</b> ₹{default_price:g} (+₹{extra_inr:g}, +{global_pct:g}%)\n"
         f"• <b>Current Selling Price:</b> <b>₹{cur_price:g}</b> {status_badge}\n"
         f"• <b>Your Profit Margin:</b> <b>+₹{profit_margin:g}</b> per account\n{SEP}\n"
-        "<i>Tap a quick preset below or enter an exact custom price:</i>"
+        "<i>Tap a quick preset below or enter an exact custom ₹ price:</i>"
     )
 
     presets = []
     base_int = int(round(base_inr))
-    for delta in [3, 5, 10, 15]:
+    for delta in [10, 20, 30, 50]:
         p = base_int + delta
         if p != cur_price:
             presets.append(B(f"₹{p}", f"adm:cty_quick:{cc}:{p}"))
-    if int(cur_price + 5) not in [base_int + d for d in [3, 5, 10, 15]]:
-        presets.append(B(f"₹{int(cur_price + 5)}", f"adm:cty_quick:{cc}:{int(cur_price + 5)}"))
 
     rows = []
     if presets:
@@ -1637,4 +1651,246 @@ async def country_search_run(msg: Message, state: FSMContext):
 @router.callback_query(F.data == "adm:noop", IS_ADMIN)
 async def adm_noop(cq: CallbackQuery):
     await cq.answer()
+
+
+# ============================== Server 2 Flat Markup (+₹30) ==============================
+
+@router.callback_query(F.data == "adm:lsz_extra", IS_ADMIN)
+async def lsz_extra_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    cur = await get_lsz_extra_inr()
+    await state.set_state(Adm.lsz_extra)
+    await edit(
+        cq,
+        f"➕ <b>Server 2 Flat Markup (₹)</b>\n{SEP}\n"
+        f"• <b>Current Markup:</b> <b>+₹{cur:g}</b>\n\n"
+        "This amount is automatically added on top of the panel price for all countries that do not have a custom country price set.\n\n"
+        "<i>Send the new markup in ₹ (example: <code>30</code>, <code>20</code>, or <code>0</code>):</i>",
+        KB([B("❌ Cancel", "adm:lsz", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.lsz_extra), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def lsz_extra_save(msg: Message, state: FSMContext):
+    raw = msg.text.replace("₹", "").strip()
+    try:
+        val = round(float(raw), 2)
+        if val < 0 or val > 10000:
+            raise ValueError()
+    except Exception:
+        return await msg.answer("❌ Send a valid amount between 0 and 10000 (e.g. <code>30</code>).")
+    await state.clear()
+    await set_setting(lsz_extra_inr=val)
+    await msg.answer(
+        f"✅ Server 2 default markup updated to <b>+₹{val:g}</b>!\n"
+        "<i>Custom country prices already set remain unchanged.</i>",
+        parse_mode="HTML",
+        reply_markup=KB([B("🌐 Server 2 Menu", "adm:lsz", style="success")], [B("⚙️ Admin Panel", "adm:home", style="primary")]),
+    )
+
+
+# ============================== User Balances Checker ==============================
+
+async def render_user_balances(target, page=0, paid_only=False, query=None):
+    all_users = await users.find({}).to_list(10000)
+    total_users = len(all_users)
+    paid_users = [u for u in all_users if float(u.get("balance") or 0) > 0]
+    total_wallet = round(sum(float(u.get("balance") or 0) for u in all_users), 2)
+
+    pool = paid_users if paid_only else all_users
+    if query:
+        q = str(query).lower().strip().lstrip("@")
+        pool = [
+            u for u in all_users
+            if q in str(u.get("_id") or "").lower()
+            or q in str(u.get("username") or "").lower()
+            or q in str(u.get("name") or "").lower()
+        ]
+        if not pool:
+            return await edit(
+                target,
+                f"❌ <b>No users found for:</b> <code>{esc(query)}</code>",
+                KB([B("🔎 Search Again", "adm:usearch", style="primary")], [B("⬅️ All Users", "adm:users:0", style="primary")]),
+            )
+
+    pool.sort(key=lambda u: (-float(u.get("balance") or 0), str(u.get("name") or "").lower()))
+
+    PER_PAGE = 10
+    pages = max(1, (len(pool) + PER_PAGE - 1) // PER_PAGE)
+    page = max(0, min(page, pages - 1))
+    shown = pool[page * PER_PAGE : (page + 1) * PER_PAGE]
+
+    lines = []
+    btns = []
+    for idx, u in enumerate(shown, start=page * PER_PAGE + 1):
+        uid = u.get("_id")
+        bal = float(u.get("balance") or 0)
+        name = str(u.get("name") or "User").strip()
+        uname = f"@{u['username']}" if u.get("username") else "No username"
+        lines.append(
+            f"{idx}. <b>{esc(name[:18])}</b> (<code>{uid}</code> · {esc(uname)}) — <b>{fmt_curr(bal)}</b>"
+        )
+        btns.append(B(f"{name[:14]} · ₹{bal:g}", f"adm:uview:{uid}"))
+
+    from utils import chunk
+    kb_rows = chunk(btns, 2)
+
+    prefix = "adm:users_paid" if paid_only else "adm:users"
+    if pages > 1 and not query:
+        nav = []
+        if page > 0:
+            nav.append(B("⬅️ Prev", f"{prefix}:{page - 1}"))
+        nav.append(B(f"{page + 1}/{pages}", "adm:noop"))
+        if page < pages - 1:
+            nav.append(B("Next ➡️", f"{prefix}:{page + 1}"))
+        kb_rows.append(nav)
+
+    toggle_btn = (
+        B("👥 Show All Users", "adm:users:0", style="primary")
+        if paid_only
+        else B(f"💵 Paid Only ({len(paid_users)})", "adm:users_paid:0", style="success")
+    )
+    kb_rows.append([B("🔎 Search User", "adm:usearch", style="primary"), toggle_btn])
+    kb_rows.append([B("🔄 Refresh", f"{prefix}:{page}"), B("🏠 Admin Home", "adm:home", style="primary")])
+
+    head = f"🔍 <b>User Search:</b> <code>{esc(query)}</code>" if query else ("💵 <b>Users With Balance</b>" if paid_only else "👥 <b>All Bot Users & Balances</b>")
+    body = "\n".join(lines) if lines else "<i>No users found.</i>"
+    text = (
+        f"{head}\n{SEP}\n"
+        f"• <b>Total Users:</b> {total_users:,} ({len(paid_users)} with balance)\n"
+        f"• <b>Total Bot Wallet Sum:</b> <b>{fmt_curr(total_wallet)}</b>\n"
+        f"• <b>Page:</b> {page + 1}/{pages}\n{SEP}\n"
+        f"{body}\n{SEP}\n"
+        "<i>Tap any user button below to manage or edit their balance:</i>"
+    )
+    await edit(target, text, KB(*kb_rows))
+
+
+async def render_user_detail(target, uid):
+    try:
+        uid_int = int(uid)
+    except Exception:
+        uid_int = uid
+    u = await users.find_one({"_id": uid_int})
+    if not u:
+        return await edit(target, "❌ <b>User not found.</b>", KB([B("⬅️ Back to Users", "adm:users:0", style="primary")]))
+    bal = float(u.get("balance") or 0)
+    name = str(u.get("name") or "User")
+    uname = f"@{esc(u['username'])}" if u.get("username") else "N/A"
+    tg_cnt = await orders.count_documents({"user_id": uid_int})
+    smm_cnt = await smm_orders.count_documents({"user_id": uid_int})
+    joined = u.get("joined")
+    joined_str = joined.strftime("%d %b %Y %H:%M UTC") if hasattr(joined, "strftime") else str(joined or "N/A")
+
+    text = (
+        f"👤 <b>User Account Details</b>\n{SEP}\n"
+        f"• <b>Name:</b> <a href='tg://user?id={uid_int}'>{esc(name)}</a>\n"
+        f"• <b>Username:</b> {uname}\n"
+        f"• <b>User ID:</b> <code>{uid_int}</code>\n"
+        f"• <b>Wallet Balance:</b> <b>{fmt_curr(bal)}</b>\n"
+        f"• <b>Account Orders:</b> {tg_cnt} | <b>SMM Orders:</b> {smm_cnt}\n"
+        f"• <b>Joined:</b> {esc(joined_str)}"
+    )
+    kb = KB(
+        [B("➕ Credit ₹", f"adm:uadd:{uid_int}", style="success"), B("➖ Debit ₹", f"adm:usub:{uid_int}", style="danger")],
+        [B("🔄 Refresh", f"adm:uview:{uid_int}"), B("⬅️ Back to Users", "adm:users:0", style="primary")],
+        [B("🏠 Admin Home", "adm:home", style="primary")],
+    )
+    await edit(target, text, kb)
+
+
+@router.callback_query(F.data.startswith("adm:users:"), IS_ADMIN)
+async def adm_users_page(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    page = int(cq.data.split(":")[2])
+    await render_user_balances(cq, page=page, paid_only=False)
+
+
+@router.callback_query(F.data.startswith("adm:users_paid:"), IS_ADMIN)
+async def adm_users_paid_page(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    page = int(cq.data.split(":")[2])
+    await render_user_balances(cq, page=page, paid_only=True)
+
+
+@router.callback_query(F.data.startswith("adm:uview:"), IS_ADMIN)
+async def adm_user_view(cq: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cq.answer()
+    uid = cq.data.split(":")[2]
+    await render_user_detail(cq, uid)
+
+
+@router.callback_query(F.data == "adm:usearch", IS_ADMIN)
+async def adm_user_search_prompt(cq: CallbackQuery, state: FSMContext):
+    await cq.answer()
+    await state.set_state(Adm.user_search)
+    await edit(
+        cq,
+        f"🔎 <b>Search Bot User</b>\n{SEP}\n"
+        "<i>Send User ID (e.g. <code>8841468118</code>), @username, or name:</i>",
+        KB([B("⬅️ Back to Users", "adm:users:0", style="primary")]),
+    )
+
+
+@router.message(StateFilter(Adm.user_search), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def adm_user_search_run(msg: Message, state: FSMContext):
+    await state.clear()
+    await render_user_balances(msg, page=0, query=msg.text.strip())
+
+
+@router.callback_query(F.data.startswith("adm:uadd:"), IS_ADMIN)
+async def adm_user_add_prompt(cq: CallbackQuery, state: FSMContext):
+    uid = cq.data.split(":")[2]
+    await cq.answer()
+    await state.set_state(Adm.user_bal_edit)
+    await state.set_data({"uid": uid, "mode": "add"})
+    await edit(
+        cq,
+        f"➕ <b>Credit Balance to User <code>{uid}</code></b>\n{SEP}\n"
+        "<i>Send the ₹ amount to add (example: <code>100</code>):</i>",
+        KB([B("❌ Cancel", f"adm:uview:{uid}", style="danger")]),
+    )
+
+
+@router.callback_query(F.data.startswith("adm:usub:"), IS_ADMIN)
+async def adm_user_sub_prompt(cq: CallbackQuery, state: FSMContext):
+    uid = cq.data.split(":")[2]
+    await cq.answer()
+    await state.set_state(Adm.user_bal_edit)
+    await state.set_data({"uid": uid, "mode": "sub"})
+    await edit(
+        cq,
+        f"➖ <b>Debit Balance from User <code>{uid}</code></b>\n{SEP}\n"
+        "<i>Send the ₹ amount to deduct (example: <code>50</code>):</i>",
+        KB([B("❌ Cancel", f"adm:uview:{uid}", style="danger")]),
+    )
+
+
+@router.message(StateFilter(Adm.user_bal_edit), IS_ADMIN, F.text, ~F.text.startswith("/"))
+async def adm_user_bal_save(msg: Message, state: FSMContext):
+    data = await state.get_data()
+    uid = data.get("uid")
+    mode = data.get("mode")
+    if not uid:
+        await state.clear()
+        return await msg.answer("❌ Session expired.")
+    try:
+        amt = round(float(msg.text.replace("₹", "").strip()), 2)
+        if amt <= 0:
+            raise ValueError()
+    except Exception:
+        return await msg.answer("❌ Send a valid positive amount (e.g. <code>50</code>).")
+    await state.clear()
+    uid_int = int(uid)
+    await (admin_credit if mode == "add" else admin_debit)(uid_int, amt)
+    nb = float(((await users.find_one({"_id": uid_int})) or {}).get("balance") or 0)
+    await msg.answer(
+        f"✅ {'Credited' if mode == 'add' else 'Debited'} <b>{fmt_curr(amt)}</b> {'to' if mode == 'add' else 'from'} <code>{uid_int}</code>\n"
+        f"💰 <b>New Balance:</b> <b>{fmt_curr(nb)}</b>",
+        parse_mode="HTML",
+        reply_markup=KB([B("👤 View User", f"adm:uview:{uid_int}", style="primary"), B("👥 All Users", "adm:users:0", style="success")]),
+    )
 

@@ -442,6 +442,7 @@ DEFAULTS = {
     "api_keys": {"s2": "", "s3": "", "smm": ""},
     "profit": {"s2": 0.0, "s3": 0.0, "smm": 0.0},
     "country_prices": {},
+    "lsz_extra_inr": 30.0,
     "QC_API_BASE": QC_API_BASE,
     "auto_upi_active": True,
     "manual_upi_active": True,
@@ -630,4 +631,9 @@ async def set_country_price(cc, price):
 async def reset_all_country_prices():
     await settings_col.update_one({"_id": "bot_settings"}, {"$set": {"country_prices": {}}})
     _cache["v"] = None
+
+async def get_lsz_extra_inr():
+    s = await get_settings()
+    val = s.get("lsz_extra_inr")
+    return float(val) if val is not None else 30.0
 
